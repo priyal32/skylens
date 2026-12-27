@@ -1,0 +1,4 @@
+# Local IntelliJ run configurations may contain developer-only environment values.
+/.run/
+.idea/
+**/credentials.json

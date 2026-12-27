@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "source": "skylens.analytics",
+  "detailTypes": {
+    "HIGH_TRAFFIC": {
+      "eventType": "HIGH_TRAFFIC",
+      "eventId": "HIGH_TRAFFIC#<openSkyTime>",
+      "generatedAt": "<ISO-8601 UTC timestamp>",
+      "hourKey": "<YYYY-MM-DDTHH:00Z>",
+      "snapshotTime": 1780000000,
+      "flightCount": 510,
+      "airborneCount": 470,
+      "onGroundCount": 40,
+      "airlinePrefixFrequency": {
+        "UAL": 28,
+        "DAL": 24
+      }
+    },
+    "UNUSUAL_FLIGHT": {
+      "eventType": "UNUSUAL_FLIGHT",
+      "eventId": "UNUSUAL_FLIGHT#<icao24>#<snapshotTime>",
+      "generatedAt": "<ISO-8601 UTC timestamp>",
+      "snapshotTime": 1780000000,
+      "icao24": "a1b2c3",
+      "callsign": "UAL123",
+      "reasonCode": "<detector-defined reason>",
+      "measurements": {}
+    }
+  }
+}

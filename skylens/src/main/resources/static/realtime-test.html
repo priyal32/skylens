@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SkyLens Realtime Diagnostics</title>
+    <style>
+        :root {
+            --ink: #17211f;
+            --muted: #5a6762;
+            --paper: #f4f1e8;
+            --panel: #fffaf0;
+            --line: #d8d0bf;
+            --runway: #25312e;
+            --signal: #2f8f71;
+            --warn: #b85c38;
+            --sky: #6ea8b5;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            color: var(--ink);
+            font-family: "Aptos", "Segoe UI", sans-serif;
+            background:
+                    linear-gradient(120deg, rgba(110, 168, 181, 0.28), transparent 34rem),
+                    repeating-linear-gradient(90deg, rgba(37, 49, 46, 0.045) 0 1px, transparent 1px 72px),
+                    var(--paper);
+        }
+
+        main {
+            width: min(1180px, calc(100vw - 32px));
+            margin: 0 auto;
+            padding: 32px 0;
+        }
+
+        header {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 18px;
+            align-items: end;
+            border-bottom: 2px solid var(--runway);
+            padding-bottom: 18px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: clamp(2rem, 6vw, 5rem);
+            line-height: 0.95;
+            letter-spacing: 0;
+        }
+
+        .subhead {
+            margin: 12px 0 0;
+            color: var(--muted);
+            max-width: 66ch;
+            font-size: 1rem;
+        }
+
+        .status-pill {
+            display: inline-grid;
+            grid-template-columns: 10px auto;
+            align-items: center;
+            gap: 10px;
+            min-width: 170px;
+            padding: 10px 14px;
+            border: 1px solid var(--line);
+            background: var(--panel);
+            font-weight: 700;
+        }
+
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: var(--warn);
+        }
+
+        .dot.connected {
+            background: var(--signal);
+        }
+
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 20px 0;
+        }
+
+        button {
+            border: 1px solid var(--runway);
+            background: var(--runway);
+            color: #fffaf0;
+            padding: 10px 14px;
+            min-height: 42px;
+            cursor: pointer;
+            font-weight: 700;
+        }
+
+        button.secondary {
+            background: var(--panel);
+            color: var(--runway);
+        }
+
+        button:disabled {
+            cursor: wait;
+            opacity: 0.65;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .metric {
+            border: 1px solid var(--line);
+            background: rgba(255, 250, 240, 0.82);
+            padding: 14px;
+            min-height: 92px;
+        }
+
+        .metric span {
+            display: block;
+            color: var(--muted);
+            font-size: 0.82rem;
+            text-transform: uppercase;
+        }
+
+        .metric strong {
+            display: block;
+            margin-top: 10px;
+            font-size: 1.7rem;
+        }
+
+        .panel {
+            border: 1px solid var(--line);
+            background: rgba(255, 250, 240, 0.9);
+            margin-top: 16px;
+        }
+
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            gap: 16px;
+            align-items: center;
+            border-bottom: 1px solid var(--line);
+            padding: 12px 14px;
+        }
+
+        .panel-header h2 {
+            margin: 0;
+            font-size: 1rem;
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 820px;
+        }
+
+        th,
+        td {
+            padding: 10px 12px;
+            text-align: left;
+            border-bottom: 1px solid rgba(216, 208, 191, 0.75);
+            white-space: nowrap;
+        }
+
+        th {
+            color: var(--muted);
+            font-size: 0.78rem;
+            text-transform: uppercase;
+        }
+
+        td {
+            font-variant-numeric: tabular-nums;
+        }
+
+        pre {
+            margin: 0;
+            padding: 14px;
+            max-height: 260px;
+            overflow: auto;
+            color: #eaf4ef;
+            background: #17211f;
+            font-size: 0.85rem;
+        }
+
+        .muted {
+            color: var(--muted);
+        }
+
+        @media (max-width: 760px) {
+            header,
+            .grid {
+                grid-template-columns: 1fr;
+            }
+
+            main {
+                width: min(100vw - 20px, 1180px);
+                padding-top: 20px;
+            }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <div>
+            <h1>SkyLens Live Wire</h1>
+            <p class="subhead">Backend diagnostics for checking Kafka consumption and WebSocket delivery alongside the live map.</p>
+        </div>
+        <div class="status-pill" aria-live="polite">
+            <span id="statusDot" class="dot"></span>
+            <span id="connectionStatus">Disconnected</span>
+        </div>
+    </header>
+
+    <div class="toolbar">
+        <button id="connectButton" type="button">Connect</button>
+        <button id="publishButton" type="button">Publish Snapshot</button>
+        <button id="statusButton" class="secondary" type="button">Refresh Status</button>
+    </div>
+
+    <section class="grid" aria-label="Realtime metrics">
+        <div class="metric">
+            <span>Snapshots Consumed</span>
+            <strong id="snapshotsConsumed">0</strong>
+        </div>
+        <div class="metric">
+            <span>OpenSky States</span>
+            <strong id="stateCount">0</strong>
+        </div>
+        <div class="metric">
+            <span>Positioned Flights</span>
+            <strong id="normalizedFlightCount">0</strong>
+        </div>
+        <div class="metric">
+            <span>Nearby Flights</span>
+            <strong id="nearbyFlightCount">0</strong>
+        </div>
+        <div class="metric">
+            <span>Socket Connections</span>
+            <strong id="activeConnections">0</strong>
+        </div>
+    </section>
+
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Nearby Flights</h2>
+            <span id="lastReceivedAt" class="muted">Waiting for update</span>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                <tr>
+                    <th>Callsign</th>
+                    <th>Country</th>
+                    <th>Latitude</th>
+                    <th>Longitude</th>
+                    <th>Distance</th>
+                    <th>Altitude</th>
+                    <th>Velocity</th>
+                    <th>Heading</th>
+                    <th>On Ground</th>
+                </tr>
+                </thead>
+                <tbody id="flightRows">
+                <tr>
+                    <td colspan="9" class="muted">Connect, then publish a snapshot to see nearby aircraft here.</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Watch Zone</h2>
+            <span class="muted">Configured in application.properties</span>
+        </div>
+        <pre id="watchZone">{}</pre>
+    </section>
+
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Last WebSocket Message</h2>
+            <span class="muted">Raw payload preview</span>
+        </div>
+        <pre id="rawMessage">{}</pre>
+    </section>
+</main>
+
+<script>
+    const statusDot = document.getElementById("statusDot");
+    const connectionStatus = document.getElementById("connectionStatus");
+    const connectButton = document.getElementById("connectButton");
+    const publishButton = document.getElementById("publishButton");
+    const statusButton = document.getElementById("statusButton");
+    const snapshotsConsumed = document.getElementById("snapshotsConsumed");
+    const stateCount = document.getElementById("stateCount");
+    const normalizedFlightCount = document.getElementById("normalizedFlightCount");
+    const nearbyFlightCount = document.getElementById("nearbyFlightCount");
+    const activeConnections = document.getElementById("activeConnections");
+    const lastReceivedAt = document.getElementById("lastReceivedAt");
+    const flightRows = document.getElementById("flightRows");
+    const rawMessage = document.getElementById("rawMessage");
+    const watchZone = document.getElementById("watchZone");
+
+    let socket;
+
+    function websocketUrl() {
+        const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+        return `${protocol}://${window.location.host}/ws/flights`;
+    }
+
+    function setConnectionState(connected, label) {
+        statusDot.classList.toggle("connected", connected);
+        connectionStatus.textContent = label;
+        connectButton.textContent = connected ? "Reconnect" : "Connect";
+    }
+
+    function connect() {
+        if (socket) {
+            socket.close();
+        }
+
+        setConnectionState(false, "Connecting");
+        socket = new WebSocket(websocketUrl());
+
+        socket.addEventListener("open", () => {
+            setConnectionState(true, "Connected");
+            refreshStatus();
+        });
+
+        socket.addEventListener("close", () => {
+            setConnectionState(false, "Disconnected");
+            refreshStatus();
+        });
+
+        socket.addEventListener("error", () => {
+            setConnectionState(false, "Socket Error");
+        });
+
+        socket.addEventListener("message", (event) => {
+            const update = JSON.parse(event.data);
+            renderUpdate(update);
+        });
+    }
+
+    async function publishSnapshot() {
+        publishButton.disabled = true;
+        publishButton.textContent = "Publishing...";
+        try {
+            const response = await fetch("/flights/publish", { method: "POST" });
+            if (!response.ok) {
+                throw new Error(`Publish failed: ${response.status}`);
+            }
+            await response.json();
+        } catch (error) {
+            rawMessage.textContent = error.message;
+        } finally {
+            publishButton.disabled = false;
+            publishButton.textContent = "Publish Snapshot";
+        }
+    }
+
+    async function refreshStatus() {
+        try {
+            const response = await fetch("/realtime/status");
+            if (!response.ok) {
+                return;
+            }
+            const status = await response.json();
+            activeConnections.textContent = status.activeConnections ?? 0;
+        } catch {
+            activeConnections.textContent = "0";
+        }
+    }
+
+    function renderUpdate(update) {
+        snapshotsConsumed.textContent = update.snapshotsConsumed ?? 0;
+        stateCount.textContent = update.stateCount ?? 0;
+        normalizedFlightCount.textContent = update.normalizedFlightCount ?? 0;
+        nearbyFlightCount.textContent = update.nearbyFlightCount ?? 0;
+        lastReceivedAt.textContent = update.receivedAt ? new Date(update.receivedAt).toLocaleString() : "Unknown";
+        watchZone.textContent = JSON.stringify(update.watchZone || {}, null, 2);
+        rawMessage.textContent = JSON.stringify(update, null, 2);
+        renderFlights(update.nearbyFlights || []);
+        refreshStatus();
+    }
+
+    function renderFlights(nearbyFlights) {
+        if (!nearbyFlights.length) {
+            flightRows.innerHTML = `<tr><td colspan="9" class="muted">No nearby flights in the latest update.</td></tr>`;
+            return;
+        }
+
+        flightRows.innerHTML = nearbyFlights.slice(0, 40).map((nearbyFlight) => {
+            const flight = nearbyFlight.flight;
+            return `
+            <tr>
+                <td>${escapeHtml(flight.callsign || flight.icao24 || "Unknown")}</td>
+                <td>${escapeHtml(flight.originCountry || "Unknown")}</td>
+                <td>${formatNumber(flight.latitude, 4)}</td>
+                <td>${formatNumber(flight.longitude, 4)}</td>
+                <td>${formatNumber(nearbyFlight.distanceKm, 1)} km</td>
+                <td>${formatNumber(flight.barometricAltitude, 0)}</td>
+                <td>${formatNumber(flight.velocity, 1)}</td>
+                <td>${formatNumber(flight.heading, 0)}</td>
+                <td>${flight.onGround ? "Yes" : "No"}</td>
+            </tr>
+        `;
+        }).join("");
+    }
+
+    function formatNumber(value, digits) {
+        return Number.isFinite(value) ? Number(value).toFixed(digits) : "-";
+    }
+
+    function escapeHtml(value) {
+        return String(value)
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;")
+            .replaceAll("'", "&#039;");
+    }
+
+    connectButton.addEventListener("click", connect);
+    publishButton.addEventListener("click", publishSnapshot);
+    statusButton.addEventListener("click", refreshStatus);
+
+    connect();
+    setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

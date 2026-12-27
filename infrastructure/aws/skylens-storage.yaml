@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: DynamoDB latest-flight state and S3 historical snapshot archive for SkyLens.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  LatestFlightsTableName:
+    Type: String
+    Default: skylens-latest-flights
+    Description: DynamoDB table that holds one latest state item per ICAO24.
+  AnalyticsTableName:
+    Type: String
+    Default: skylens-hourly-analytics
+    Description: DynamoDB table that stores hourly analytics observations.
+  FlightArchiveBucketName:
+    Type: String
+    Description: Globally unique S3 bucket name for compressed historical snapshots.
+  ArchiveRetentionDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+    MaxValue: 3650
+    Description: Number of days before archived snapshot objects expire.
+
+Resources:
+  LatestFlightsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref LatestFlightsTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: icao24
+          AttributeType: S
+      KeySchema:
+        - AttributeName: icao24
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  HourlyAnalyticsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref AnalyticsTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: hourKey
+          AttributeType: S
+        - AttributeName: snapshotTime
+          AttributeType: N
+      KeySchema:
+        - AttributeName: hourKey
+          KeyType: HASH
+        - AttributeName: snapshotTime
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  FlightArchiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: "Keep compressed flight history separate from latest-state records; expire only archive objects."
+        must:
+          - "Block public access and keep default encryption enabled."
+          - "Scope lifecycle expiration and multipart cleanup to flights/."
+        mutable: change-with-constraints
+    Properties:
+      BucketName: !Ref FlightArchiveBucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireArchivedFlightSnapshots
+            Status: Enabled
+            Prefix: flights/
+            ExpirationInDays: !Ref ArchiveRetentionDays
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            Prefix: flights/
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+Outputs:
+  LatestFlightsTableName:
+    Value: !Ref LatestFlightsTable
+  HourlyAnalyticsTableName:
+    Value: !Ref HourlyAnalyticsTable
+  FlightArchiveBucketName:
+    Value: !Ref FlightArchiveBucket
