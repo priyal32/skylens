@@ -71,7 +71,7 @@ class FlightWebSocketIntegrationTests {
             );
             flightWebSocketHandler.broadcast(new FlightRealtimeUpdate(
                     "flight-snapshot", 1, 1, 1, 1,
-                    new WatchZone(40.7128, -74.0060, 50),
+                    new WatchZone(40.7128, -74.0060, 50.0),
                     Instant.now().getEpochSecond(), Instant.now(),
                     List.of(flight), List.of()
             ));

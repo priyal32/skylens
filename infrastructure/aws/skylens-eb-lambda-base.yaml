@@ -1,0 +1,130 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: SkyLens EventBridge bus, Lambda functions, and results table.
+
+Parameters:
+  EventBusName:
+    Type: String
+    Default: skylens-events
+  AnalyticsTableName:
+    Type: String
+    Default: skylens-hourly-analytics
+  ResultsTableName:
+    Type: String
+    Default: skylens-analytics-results
+  LambdaArtifactBucketName:
+    Type: String
+  AnomalyProcessorArtifactKey:
+    Type: String
+    Default: skylens/lambda/anomaly_processor.zip
+  ScheduledAnalyticsArtifactKey:
+    Type: String
+    Default: skylens/lambda/scheduled_analytics.zip
+  RetentionSeconds:
+    Type: Number
+    Default: 7776000
+
+Resources:
+  SkyLensEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Ref EventBusName
+
+  AnalyticsResultsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref ResultsTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: resultType
+          AttributeType: S
+        - AttributeName: resultId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: resultType
+          KeyType: HASH
+        - AttributeName: resultId
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WriteLogsAndAnalyticsResults
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:aws:logs:us-east-1:503561422592:*
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource: !GetAtt AnalyticsResultsTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub arn:aws:dynamodb:us-east-1:503561422592:table/${AnalyticsTableName}
+
+  AnomalyProcessor:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: skylens-anomaly-processor
+      Runtime: python3.12
+      Handler: anomaly_processor.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref LambdaArtifactBucketName
+        S3Key: !Ref AnomalyProcessorArtifactKey
+      Environment:
+        Variables:
+          RESULTS_TABLE: !Ref ResultsTableName
+          RETENTION_SECONDS: !Ref RetentionSeconds
+
+  ScheduledAnalytics:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: skylens-scheduled-analytics
+      Runtime: python3.12
+      Handler: scheduled_analytics.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref LambdaArtifactBucketName
+        S3Key: !Ref ScheduledAnalyticsArtifactKey
+      Environment:
+        Variables:
+          ANALYTICS_TABLE: !Ref AnalyticsTableName
+          RESULTS_TABLE: !Ref ResultsTableName
+          RETENTION_SECONDS: !Ref RetentionSeconds
+
+Outputs:
+  EventBusArn:
+    Value: !GetAtt SkyLensEventBus.Arn
+  EventBusName:
+    Value: !Ref SkyLensEventBus
+  ResultsTableName:
+    Value: !Ref AnalyticsResultsTable
+  AnomalyProcessorArn:
+    Value: !GetAtt AnomalyProcessor.Arn
+  ScheduledAnalyticsArn:
+    Value: !GetAtt ScheduledAnalytics.Arn
