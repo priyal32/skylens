@@ -149,14 +149,9 @@ function HeatmapLayer({ flights }) {
   const map = useMap();
   const layerRef = useRef(null);
 
+  // Create the layer once on mount, destroy once on unmount
   useEffect(() => {
-    const points = flights
-      .filter(
-        (f) => Number.isFinite(f.latitude) && Number.isFinite(f.longitude),
-      )
-      .map((f) => [f.latitude, f.longitude, 0.5]);
-    if (layerRef.current) map.removeLayer(layerRef.current);
-    layerRef.current = L.heatLayer(points, {
+    layerRef.current = L.heatLayer([], {
       radius: 22,
       blur: 18,
       maxZoom: 10,
@@ -168,7 +163,18 @@ function HeatmapLayer({ flights }) {
         layerRef.current = null;
       }
     };
-  }, [flights, map]);
+  }, [map]); // only map — not flights
+
+  // Update data whenever flights change, without touching the layer lifecycle
+  useEffect(() => {
+    if (!layerRef.current) return;
+    const points = flights
+      .filter(
+        (f) => Number.isFinite(f.latitude) && Number.isFinite(f.longitude),
+      )
+      .map((f) => [f.latitude, f.longitude, 0.5]);
+    layerRef.current.setLatLngs(points);
+  }, [flights]);
 
   return null;
 }
