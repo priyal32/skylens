@@ -24,6 +24,7 @@ public class FlightUpdateConsumer {
     private final WatchZoneService watchZoneService;
     private final FlightNotificationTracker flightNotificationTracker;
     private final FlightRouteService flightRouteService;
+    private final PositionHistoryService positionHistoryService;
     private final int maxBroadcastFlights;
 
     public FlightUpdateConsumer(
@@ -33,6 +34,7 @@ public class FlightUpdateConsumer {
             WatchZoneService watchZoneService,
             FlightNotificationTracker flightNotificationTracker,
             FlightRouteService flightRouteService,
+            PositionHistoryService positionHistoryService,
             @Value("${skylens.realtime.max-broadcast-flights}") int maxBroadcastFlights
     ) {
         this.statusService = statusService;
@@ -41,6 +43,7 @@ public class FlightUpdateConsumer {
         this.watchZoneService = watchZoneService;
         this.flightNotificationTracker = flightNotificationTracker;
         this.flightRouteService = flightRouteService;
+        this.positionHistoryService = positionHistoryService;
         this.maxBroadcastFlights = maxBroadcastFlights;
     }
 
@@ -52,6 +55,7 @@ public class FlightUpdateConsumer {
     public void consumeFlightUpdate(FlightUpdateMessage snapshot) {
         FlightConsumerStatus status = statusService.recordSnapshot(snapshot);
         List<FlightEvent> flights = snapshot.flights() == null ? List.of() : snapshot.flights();
+        positionHistoryService.record(flights, snapshot.openSkyTime());
         flightRouteService.retainActiveFlights(flights);
         int stateCount = flights.size();
         WatchZone watchZone = watchZoneService.getCurrentZone();
