@@ -1,78 +1,270 @@
 # SkyLens
 
-SkyLens is a live aircraft map backed by a Spring Boot API, Kafka, and WebSocket updates.
+A live aircraft tracking application. OpenSky REST data flows through a Kafka topic into a Spring Boot consumer that filters by a configurable watch zone, then pushes normalized flight snapshots and zone-entry alerts to browsers over WebSocket. A React/Leaflet frontend renders live aircraft positions, altitude-colored icons, flight trails, a heatmap layer, route details, and an analytics insights panel backed by AWS Lambda and DynamoDB.
 
-## Project guides
+## Architecture at a glance
 
-- [Architecture explained](SKYLENS_ARCHITECTURE_EXPLAINED.md) — runtime flows, API contracts, data ownership, configuration, and current limitations.
-- [Architecture flowchart](SKYLENS_ARCHITECTURE_DIAGRAM.svg) — standalone vector diagram of the runtime and optional AWS storage/analytics flows (AWS region: us-east-1).
-- [Classes and hierarchy](SKYLENS_CLASS_HIERARCHY.md) — package tree, dependency diagrams, and why each class exists.
-- [Implementation plan](SKYLENS_PLAN.md) — phased project checklist.
+```
+OpenSky API → Spring Boot producer → Kafka → consumers
+                                               ├── Realtime consumer → WebSocket → React map
+                                               ├── Storage consumer → DynamoDB + S3  (optional)
+                                               └── Analytics consumer → DynamoDB + EventBridge → Lambda
+```
 
-## Local development
+For full details see [SKYLENS_ARCHITECTURE_EXPLAINED.md](SKYLENS_ARCHITECTURE_EXPLAINED.md), the [class hierarchy](SKYLENS_CLASS_HIERARCHY.md), and the [implementation plan](SKYLENS_PLAN.md).
 
-Start Kafka from the backend directory:
+---
 
-```powershell
-cd C:\Users\priyal\GitHub\SkyLens\SkyLens\skylens
+## Prerequisites
+
+| Tool           | Version    | Notes                                 |
+| -------------- | ---------- | ------------------------------------- |
+| Java           | 17+        | Required by Spring Boot               |
+| Node.js        | 18+        | Required by Vite/React                |
+| Docker Desktop | any recent | Runs the local Kafka broker           |
+| AWS CLI        | v2         | Only needed for optional AWS features |
+
+---
+
+## Quick start (local dev)
+
+**1. Clone the repo**
+
+```bash
+git clone https://github.com/priyal32/skylens.git
+cd skylens/SkyLens
+```
+
+**2. Start Kafka**
+
+```bash
+cd skylens
 docker compose up -d
 ```
 
-In another terminal, start Spring Boot:
+Kafka listens on `localhost:9092`. It starts in KRaft mode — no ZooKeeper needed.
 
-```powershell
-cd C:\Users\priyal\GitHub\SkyLens\SkyLens\skylens
-.\mvnw.cmd spring-boot:run
+**3. Start the Spring Boot backend**
+
+```bash
+cd skylens          # the maven project root
+./mvnw spring-boot:run          # macOS/Linux
+.\mvnw.cmd spring-boot:run      # Windows PowerShell
 ```
 
-In a third terminal, start the React development server:
+Backend starts on `http://localhost:8080`.
 
-```powershell
-cd C:\Users\priyal\GitHub\SkyLens\SkyLens\skylens\frontend
+**4. Start the React frontend**
+
+```bash
+cd skylens/frontend
 npm install
 npm run dev
 ```
 
-Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The development server proxies flight API and WebSocket requests to Spring Boot on port 8080. Use **Request snapshot** in the map to ask the backend to fetch and publish the latest OpenSky data.
+Vite starts on `http://localhost:5173` and proxies all API and WebSocket traffic to Spring Boot.
 
-Add your CARTO Basemaps key to `skylens/frontend/.env.local`:
+**5. Load flights**
+
+Open `http://localhost:5173`, click **↻** (or press **R**) to request a snapshot from OpenSky. Aircraft appear on the map within a few seconds.
+
+---
+
+## Configuration
+
+### CARTO map tiles (optional)
+
+Add a free CARTO Basemaps API key to unlock tile requests. Without a key the map still renders using the keyless tier.
+
+```bash
+# skylens/frontend/.env.local  (not committed)
+VITE_CARTO_API_KEY=your-key-here
+```
+
+Restart Vite after changing this file. For a packaged build, set the key before running `npm run build`.
+
+### OpenSky authentication (optional)
+
+The unauthenticated API is rate-limited to roughly 400 requests/day. Set these env vars before starting Spring Boot to use the authenticated tier:
+
+```bash
+export OPENSKY_USERNAME=your-opensky-username
+export OPENSKY_PASSWORD=your-opensky-password
+```
+
+### Auto-publish (optional)
+
+Scheduled ingestion is off by default. To poll OpenSky every 10 seconds:
 
 ```properties
-VITE_CARTO_API_KEY=paste-your-key-here
+# skylens/src/main/resources/application.properties
+skylens.ingestion.enabled=true
+skylens.ingestion.poll-delay-ms=10000
 ```
 
-Restart Vite after changing the key. For a packaged Spring Boot build, run `npm run build` in `skylens/frontend` after setting the key; Vite embeds it in the client bundle so CARTO tile requests can use it. The `.env.local` file is ignored by Git. Since browser map keys are visible to visitors, restrict the key to your expected site origins in CARTO.
+You can also start and stop it at runtime from the **▶ AUTO** button in the top bar (requires the property to be `true` at startup).
 
-The map asks for browser location access on startup and falls back to the saved watch zone if access is denied. You can search a US ZIP code or address, use **My location**, or click the map to move the watch-zone pin. Choosing a location filters the latest flight snapshot immediately; use **Refresh flights** when you want to fetch a newer snapshot from OpenSky. Address search uses Photon and ZIP lookup uses Zippopotam.us; searches are sent to those services.
+### Redis caching (optional)
 
-Optional flight-route enrichment uses ADSB.im's route-set API over HTTP with a project User-Agent that links to this repository. Selected callsigns are collected into a batch for at least 30 seconds before the API request, as required by ADSB.im; route details may take up to 30 seconds to appear. Results are cached in memory for 30 minutes per callsign. Route data is a best guess based on callsign and may be missing or out of date. The UI links to the provider.
+Redis caches route lookups and consumer status across restarts.
 
-## Optional AWS storage
-
-The backend can persist latest aircraft state to DynamoDB and compressed snapshot history to S3. Storage is disabled by default. To enable it, deploy [`infrastructure/aws/skylens-storage.yaml`](infrastructure/aws/skylens-storage.yaml), grant the backend role `dynamodb:PutItem` on the created table and `s3:PutObject` for the bucket's `flights/*` keys, then configure:
-
-Set these environment variables for the backend process:
-
-```text
-AWS_REGION=us-east-1
-SKYLENS_LATEST_FLIGHTS_TABLE=skylens-latest-flights
-SKYLENS_FLIGHT_ARCHIVE_BUCKET=your-deployed-bucket-name
+```bash
+# Start Redis alongside Kafka
+docker compose --profile redis up -d
 ```
 
-Then set `skylens.storage.enabled=true` in the backend's application configuration (or pass it as an environment variable named `SKYLENS_STORAGE_ENABLED=true`).
+Then set the environment variable before starting Spring Boot:
 
-The AWS SDK uses its default credential chain, such as a local AWS profile or an attached workload role. Keep credentials out of repository files. DynamoDB records become eligible for asynchronous TTL deletion 24 hours after the latest snapshot; S3 archives expire after 90 days by default. The storage Kafka listener starts at new records under the default offset reset behavior, so publish a fresh snapshot after enabling it.
+```bash
+export SKYLENS_REDIS_ENABLED=true
+```
 
-Optional analytics reads the same Kafka topic with a separate consumer group and writes one per-snapshot observation to the hourly analytics DynamoDB table created by the template. Grant `dynamodb:PutItem` on that table, set `SKYLENS_ANALYTICS_TABLE` if using a different name, and set `SKYLENS_ANALYTICS_ENABLED=true`. The default high-traffic threshold is 500 flights and analytics rows become eligible for asynchronous TTL deletion after 90 days. Airline frequency groups the first three callsign characters as a rough prefix; it is not verified carrier attribution. A query API and UI are planned separately.
+---
 
-## Optional EventBridge and Lambda analytics
+## Keyboard shortcuts
 
-The application publishes `HIGH_TRAFFIC` events to the custom bus when analytics is enabled; its runtime role needs `events:PutEvents` on that bus. The `UNUSUAL_FLIGHT` event shape is reserved for a future per-aircraft detector. Event payloads are documented in [`infrastructure/aws/event-contract.json`](infrastructure/aws/event-contract.json).
+| Key   | Action                     |
+| ----- | -------------------------- |
+| `/`   | Focus flight search        |
+| `Esc` | Clear search / close panel |
+| `R`   | Request a new snapshot     |
+| `H`   | Toggle heatmap             |
+| `T`   | Toggle aircraft trails     |
+| `M`   | Toggle dark / light map    |
+| `?`   | Show shortcut reference    |
 
-To prepare the cloud stack, zip `anomaly_processor.py` and `scheduled_analytics.py` separately so each handler file is at the ZIP root, upload both archives to an S3 artifact bucket, then deploy [`infrastructure/aws/skylens-eventbridge-lambda.yaml`](infrastructure/aws/skylens-eventbridge-lambda.yaml) with that bucket and the two object keys. It creates the EventBridge bus/rules, Lambda functions, and a DynamoDB results table. The scheduled function summarizes the previous completed UTC hour; the anomaly processor persists high-traffic records. Results expire after 90 days and are not shown in the UI yet. Lambda uses Python 3.12, which AWS lists through October 2028 ([runtime lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)).
+---
 
-After deploying that stack, enable the Insights API with `SKYLENS_INSIGHTS_ENABLED=true` and grant the backend role `dynamodb:Query` on the results table. The UI reads `/insights/summary`, `/insights/busy-times`, and `/insights/anomalies`; these endpoints are disabled by default. The panel reports an unavailable/setup state until the API and stored results are ready.
+## Building a production bundle
 
-To serve the built UI from Spring Boot, run `npm run build` in `skylens/frontend`, then start the backend and open `http://localhost:8080`.
+Build the React app and embed it into Spring Boot's static resources:
 
-The backend diagnostics page remains available at `http://localhost:8080/realtime-test.html`.
+```bash
+cd skylens/frontend
+npm run build
+```
+
+Then start the backend and open `http://localhost:8080`. The diagnostics page is at `http://localhost:8080/realtime-test.html`.
+
+---
+
+## Docker (single-container build)
+
+Build an image that bundles the pre-built frontend with the Spring Boot jar:
+
+```bash
+# From skylens/ (the Maven project root)
+npm run build --prefix frontend        # build React first
+docker build -t skylens:latest .
+docker run -p 8080:8080 \
+  -e SPRING_KAFKA_BOOTSTRAP_SERVERS=host.docker.internal:9092 \
+  skylens:latest
+```
+
+---
+
+## Optional AWS features
+
+All AWS features are disabled by default and require deployed CloudFormation stacks and least-privilege IAM permissions. The SDK uses the default credential chain (local profile or attached workload role).
+
+### Storage — DynamoDB + S3
+
+```bash
+# Deploy the stack
+aws cloudformation deploy \
+  --template-file infrastructure/aws/skylens-storage.yaml \
+  --stack-name skylens-storage \
+  --capabilities CAPABILITY_IAM
+
+# Enable in the backend
+export AWS_REGION=us-east-1
+export SKYLENS_FLIGHT_ARCHIVE_BUCKET=<bucket-name-from-stack-output>
+export SKYLENS_STORAGE_ENABLED=true
+```
+
+### Analytics — hourly DynamoDB observations
+
+```bash
+export SKYLENS_ANALYTICS_ENABLED=true
+# (uses skylens-hourly-analytics table from the same stack)
+```
+
+### EventBridge + Lambda
+
+```bash
+# Upload Lambda ZIPs first
+aws s3 cp infrastructure/aws/lambda/artifacts/anomaly_processor.zip \
+  s3://<artifact-bucket>/skylens/lambda/anomaly_processor.zip
+aws s3 cp infrastructure/aws/lambda/artifacts/scheduled_analytics.zip \
+  s3://<artifact-bucket>/skylens/lambda/scheduled_analytics.zip
+
+# Deploy
+aws cloudformation deploy \
+  --template-file infrastructure/aws/skylens-eventbridge-lambda.yaml \
+  --stack-name skylens-eventbridge-lambda \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides LambdaArtifactBucketName=<artifact-bucket>
+
+export SKYLENS_EVENT_BUS=skylens-events
+```
+
+### Insights API
+
+```bash
+export SKYLENS_INSIGHTS_ENABLED=true
+# Reads from skylens-analytics-results table written by the Lambda stack
+```
+
+### Full env var reference
+
+| Variable                         | Default                     | Purpose                                    |
+| -------------------------------- | --------------------------- | ------------------------------------------ |
+| `OPENSKY_USERNAME`               | _(none)_                    | OpenSky basic auth username                |
+| `OPENSKY_PASSWORD`               | _(none)_                    | OpenSky basic auth password                |
+| `AWS_REGION`                     | `us-east-1`                 | AWS region for all SDK clients             |
+| `SKYLENS_STORAGE_ENABLED`        | `false`                     | Enable DynamoDB/S3 persistence             |
+| `SKYLENS_FLIGHT_ARCHIVE_BUCKET`  | _(none)_                    | S3 bucket for compressed snapshot archives |
+| `SKYLENS_LATEST_FLIGHTS_TABLE`   | `skylens-latest-flights`    | DynamoDB table for latest aircraft state   |
+| `SKYLENS_ANALYTICS_ENABLED`      | `false`                     | Enable hourly analytics consumer           |
+| `SKYLENS_ANALYTICS_TABLE`        | `skylens-hourly-analytics`  | DynamoDB table for analytics observations  |
+| `SKYLENS_EVENT_BUS`              | `skylens-events`            | EventBridge custom bus name                |
+| `SKYLENS_INSIGHTS_ENABLED`       | `false`                     | Enable Insights query API and UI panel     |
+| `SKYLENS_INSIGHTS_RESULTS_TABLE` | `skylens-analytics-results` | DynamoDB table written by Lambda           |
+| `SKYLENS_REDIS_ENABLED`          | `false`                     | Enable Redis caching                       |
+
+---
+
+## Health and metrics
+
+Actuator endpoints are available at:
+
+- `GET /actuator/health` — application and dependency health
+- `GET /actuator/metrics` — JVM, HTTP, and Kafka metrics
+
+---
+
+## Project structure
+
+```
+skylens/
+├── frontend/               React + Vite application
+│   └── src/
+│       ├── App.jsx         Main component — map, panels, WebSocket, state
+│       ├── StatsPanel.jsx  Live snapshot statistics
+│       ├── AlertHistoryPanel.jsx  Session zone-entry log
+│       └── useProfiles.js  localStorage saved-zone hook
+├── src/main/java/skylens/backend/
+│   ├── config/             Spring and integration configuration
+│   ├── flight/             OpenSky client, Kafka producer/consumer, proximity, history
+│   ├── location/           Watch zone, distance calculator
+│   ├── realtime/           WebSocket handler and message records
+│   ├── storage/            Optional DynamoDB + S3 persistence
+│   ├── analytics/          Optional Kafka analytics consumer + EventBridge publisher
+│   └── insights/           Optional query API over Lambda results
+├── infrastructure/aws/
+│   ├── skylens-storage.yaml            DynamoDB tables + S3 bucket
+│   ├── skylens-eventbridge-lambda.yaml EventBridge bus, rules, Lambda functions, results table
+│   ├── event-contract.json             EventBridge event schema documentation
+│   └── lambda/                         Python Lambda source + deployment ZIPs
+└── docker-compose.yml      Local Kafka broker (KRaft, no ZooKeeper)
+```
