@@ -461,21 +461,7 @@ function App() {
   }, []);
 
   const flights = update?.flights ?? [];
-  const nearbyFlights = useMemo(
-    () =>
-      flights
-        .filter(
-          (flight) =>
-            Number.isFinite(flight.latitude) &&
-            Number.isFinite(flight.longitude),
-        )
-        .map((flight) => ({
-          flight,
-          distanceKm: distanceFromZoneKm(flight, zone),
-        }))
-        .filter((item) => item.distanceKm <= zone.radiusKm),
-    [flights, zone.latitude, zone.longitude, zone.radiusKm],
-  );
+  const nearbyFlights = update?.nearbyFlights ?? [];
   const visibleFlights = useMemo(
     () => (nearbyOnly ? nearbyFlights.map((item) => item.flight) : flights),
     [nearbyOnly, nearbyFlights, flights],
@@ -1219,7 +1205,7 @@ function App() {
           <div className="stat-strip">
             <Metric
               label="In watch zone"
-              value={nearbyFlights.length}
+              value={update?.nearbyFlightCount ?? nearbyFlights.length}
               unit="AIRCRAFT"
               icon="⌖"
             />
