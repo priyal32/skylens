@@ -1,5 +1,6 @@
 package skylens.backend.flight;
 
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -77,6 +78,7 @@ public class FlightController {
         return flightConsumerStatusService.getStatus();
     }
 
+    @Cacheable(value = "flight-routes", key = "#callsign", condition = "#callsign != null")
     @GetMapping("/{icao24}/route")
     public FlightRouteDetails getFlightRoute(
             @PathVariable String icao24,

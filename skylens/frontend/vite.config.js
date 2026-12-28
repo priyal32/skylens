@@ -15,6 +15,8 @@ export default defineConfig({
       "/insights": "http://localhost:8080",
       "/ingestion": "http://localhost:8080",
       "/actuator": "http://localhost:8080",
+      "/analytics": "http://localhost:8080",
+      "/archive": "http://localhost:8080",
     },
   },
   build: {

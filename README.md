@@ -6,9 +6,12 @@ A live aircraft tracking application. OpenSky REST data flows through a Kafka to
 
 ```
 OpenSky API → Spring Boot producer → Kafka → consumers
-                                               ├── Realtime consumer → WebSocket → React map
-                                               ├── Storage consumer → DynamoDB + S3  (optional)
-                                               └── Analytics consumer → DynamoDB + EventBridge → Lambda
+   (circuit breaker)                          ├── Realtime consumer → WebSocket → React map
+                                              ├── Storage consumer → DynamoDB + S3  (optional)
+                                              └── Analytics consumer → DynamoDB + EventBridge → Lambda
+                                                                                      ↓
+                                                                              Scheduled Lambda
+                                                                              (hourly summaries)
 ```
 
 For full details see [SKYLENS_ARCHITECTURE_EXPLAINED.md](SKYLENS_ARCHITECTURE_EXPLAINED.md), the [class hierarchy](SKYLENS_CLASS_HIERARCHY.md), and the [implementation plan](SKYLENS_PLAN.md).
@@ -123,15 +126,16 @@ export SKYLENS_REDIS_ENABLED=true
 
 ## Keyboard shortcuts
 
-| Key   | Action                     |
-| ----- | -------------------------- |
-| `/`   | Focus flight search        |
-| `Esc` | Clear search / close panel |
-| `R`   | Request a new snapshot     |
-| `H`   | Toggle heatmap             |
-| `T`   | Toggle aircraft trails     |
-| `M`   | Toggle dark / light map    |
-| `?`   | Show shortcut reference    |
+| Key   | Action                        |
+| ----- | ----------------------------- |
+| `/`   | Focus flight search           |
+| `Esc` | Clear search / close panel    |
+| `R`   | Request a new snapshot        |
+| `H`   | Toggle heatmap                |
+| `T`   | Toggle aircraft trails        |
+| `M`   | Toggle dark / light map       |
+| `X`   | Export visible flights as CSV |
+| `?`   | Show shortcut reference       |
 
 ---
 
@@ -231,6 +235,44 @@ export SKYLENS_INSIGHTS_ENABLED=true
 | `SKYLENS_INSIGHTS_ENABLED`       | `false`                     | Enable Insights query API and UI panel     |
 | `SKYLENS_INSIGHTS_RESULTS_TABLE` | `skylens-analytics-results` | DynamoDB table written by Lambda           |
 | `SKYLENS_REDIS_ENABLED`          | `false`                     | Enable Redis caching                       |
+
+---
+
+## New in latest build
+
+### OpenSky circuit breaker
+
+A Resilience4j circuit breaker wraps every OpenSky call. After 5 failures in a 10-request window the circuit opens for 30 seconds, returning an immediate error instead of blocking threads. The breaker state is exposed via `/actuator/health`.
+
+### Analytics trend API
+
+`GET /analytics/trend?hours=24` returns per-hour average aircraft counts for the past N hours, sourced from the DynamoDB analytics table. The Insights panel renders this as a bar chart. Requires `SKYLENS_ANALYTICS_ENABLED=true`.
+
+### S3 archive playback
+
+`GET /archive/available-hours?date=2024-03-15` lists UTC hours that have stored snapshots for a given date.  
+`GET /archive/snapshots?at=2024-03-15T14:00` returns the flights from the first stored snapshot for that UTC hour.  
+Both require `SKYLENS_STORAGE_ENABLED=true` and the archive bucket configured.
+
+### Redis caching
+
+Route lookups are cached in Redis for 30 minutes when `SKYLENS_REDIS_ENABLED=true`. See [Redis (optional)](#redis-caching-optional) above.
+
+### GitHub Actions CI
+
+`.github/workflows/ci.yml` runs on every push to `main` and `feature/dev`:
+
+- Backend: `./mvnw verify` (compile + test)
+- Frontend: `npm ci && npm run build`
+- Docker: builds the image (no push) to verify the Dockerfile
+
+### Export CSV
+
+The **↓ CSV** button (or `X` key) downloads the currently visible flight list as a CSV file with ICAO24, callsign, country, position, altitude, speed, heading, and ground state.
+
+### Reconnect countdown
+
+The connection indicator shows the exact seconds until the next WebSocket reconnect attempt instead of a static "Reconnecting" label.
 
 ---
 

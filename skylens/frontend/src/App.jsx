@@ -15,6 +15,7 @@ import "leaflet.heat";
 import { useProfiles } from "./useProfiles.js";
 import { StatsPanel } from "./StatsPanel.jsx";
 import { AlertHistoryPanel } from "./AlertHistoryPanel.jsx";
+import { TrendChart } from "./TrendChart.jsx";
 
 const DEFAULT_ZONE = { latitude: 40.7128, longitude: -74.006, radiusKm: 50 };
 const MAX_RETRY_MS = 30000;
@@ -331,6 +332,12 @@ function ShortcutsPanel({ onClose }) {
             </td>
             <td>Show / hide this panel</td>
           </tr>
+          <tr>
+            <td>
+              <kbd>X</kbd>
+            </td>
+            <td>Export visible flights as CSV</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -380,6 +387,7 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [ingestionRunning, setIngestionRunning] = useState(false);
   const [ingestionAvailable, setIngestionAvailable] = useState(false);
+  const [reconnectSecondsLeft, setReconnectSecondsLeft] = useState(null);
 
   const retryCount = useRef(0);
   const socketRef = useRef(null);
@@ -508,6 +516,7 @@ function App() {
     socket.onopen = () => {
       if (socketRef.current !== socket) return;
       retryCount.current = 0;
+      setReconnectSecondsLeft(null);
       setConnection("connected");
     };
     socket.onmessage = (event) => {
@@ -555,10 +564,21 @@ function App() {
       socketRef.current = null;
       setConnection((c) => (c === "error" ? "error" : "disconnected"));
       retryCount.current += 1;
-      retryTimer.current = setTimeout(
-        connect,
-        Math.min(1000 * 2 ** (retryCount.current - 1), MAX_RETRY_MS),
+      const delay = Math.min(
+        1000 * 2 ** (retryCount.current - 1),
+        MAX_RETRY_MS,
       );
+      setReconnectSecondsLeft(Math.round(delay / 1000));
+      const countdownInterval = window.setInterval(() => {
+        setReconnectSecondsLeft((s) => {
+          if (s === null || s <= 1) {
+            window.clearInterval(countdownInterval);
+            return null;
+          }
+          return s - 1;
+        });
+      }, 1000);
+      retryTimer.current = setTimeout(connect, delay);
     };
   }, []);
 
@@ -593,6 +613,7 @@ function App() {
         else if (e.key === "h" || e.key === "H") setShowHeatmap((v) => !v);
         else if (e.key === "t" || e.key === "T") setShowTrails((v) => !v);
         else if (e.key === "m" || e.key === "M") setDarkMap((v) => !v);
+        else if (e.key === "x" || e.key === "X") exportCsv();
         else if (e.key === "?") setShortcutsOpen((v) => !v);
       }
     }
@@ -619,6 +640,43 @@ function App() {
       active = false;
     };
   }, [selected, showTrails, update?.snapshotsConsumed]);
+
+  function exportCsv() {
+    if (!filteredFlights.length) return;
+    const headers = [
+      "icao24",
+      "callsign",
+      "originCountry",
+      "latitude",
+      "longitude",
+      "barometricAltitude",
+      "velocity",
+      "heading",
+      "verticalRate",
+      "onGround",
+      "squawk",
+    ];
+    const rows = filteredFlights.map((f) =>
+      headers
+        .map((h) => {
+          const v = f[h];
+          if (v === null || v === undefined) return "";
+          const s = String(v);
+          return s.includes(",") || s.includes('"')
+            ? `"${s.replace(/"/g, '""')}"`
+            : s;
+        })
+        .join(","),
+    );
+    const csv = [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `skylens-flights-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function publishSnapshot() {
     setPublishState("publishing");
@@ -950,7 +1008,9 @@ function App() {
               {
                 connected: "Live",
                 connecting: "Connecting",
-                disconnected: "Reconnecting",
+                disconnected: reconnectSecondsLeft
+                  ? `Retry in ${reconnectSecondsLeft}s`
+                  : "Reconnecting",
                 error: "Disconnected",
               }[connection]
             }
@@ -1243,6 +1303,14 @@ function App() {
               <div className="panel-actions">
                 <button className="zone-edit-button" onClick={openZoneEditor}>
                   {zoneEditorOpen ? "Close zone" : "Edit zone"}
+                </button>
+                <button
+                  className="zone-edit-button export-btn"
+                  title="Export visible flights as CSV"
+                  onClick={exportCsv}
+                  disabled={!filteredFlights.length}
+                >
+                  ↓ CSV
                 </button>
                 <button
                   className="refresh-button refresh-label-button"
@@ -1775,6 +1843,7 @@ function InsightsPanel() {
             Traffic counts describe observed snapshots. Callsign prefixes are
             approximate.
           </p>
+          <TrendChart hours={24} />
         </>
       )}
     </section>
