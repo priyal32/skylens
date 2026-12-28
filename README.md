@@ -43,7 +43,9 @@ VITE_CARTO_API_KEY=paste-your-key-here
 
 Restart Vite after changing the key. For a packaged Spring Boot build, run `npm run build` in `skylens/frontend` after setting the key; Vite embeds it in the client bundle so CARTO tile requests can use it. The `.env.local` file is ignored by Git. Since browser map keys are visible to visitors, restrict the key to your expected site origins in CARTO.
 
-Optional flight-route enrichment uses ADSBDB's free, keyless callsign lookup. No additional API key is needed. The map requests route details only when you select an aircraft and only for callsigns present in the latest OpenSky snapshot. Results are cached in memory for 30 minutes per callsign. ADSBDB is community-maintained; route coverage is incomplete and data can be out of date. The UI links to the provider.
+The map asks for browser location access on startup and falls back to the saved watch zone if access is denied. You can search a US ZIP code or address, use **My location**, or click the map to move the watch-zone pin. Choosing a location filters the latest flight snapshot immediately; use **Refresh flights** when you want to fetch a newer snapshot from OpenSky. Address search uses Photon and ZIP lookup uses Zippopotam.us; searches are sent to those services.
+
+Optional flight-route enrichment uses ADSB.im's route-set API over HTTP with a project User-Agent that links to this repository. Selected callsigns are collected into a batch for at least 30 seconds before the API request, as required by ADSB.im; route details may take up to 30 seconds to appear. Results are cached in memory for 30 minutes per callsign. Route data is a best guess based on callsign and may be missing or out of date. The UI links to the provider.
 
 ## Optional AWS storage
 

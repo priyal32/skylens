@@ -14,6 +14,10 @@ public record FlightRouteDetails(
         Boolean plausible
 ) {
     public static FlightRouteDetails unavailable(String callsign, String status) {
-        return new FlightRouteDetails(callsign, status, null, null, null, null, null, null, null, "ADSBDB", null);
+        return unavailable(callsign, status, "ADSB.im");
+    }
+
+    public static FlightRouteDetails unavailable(String callsign, String status, String provider) {
+        return new FlightRouteDetails(callsign, status, null, null, null, null, null, null, null, provider, null);
     }
 }

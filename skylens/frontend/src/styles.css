@@ -421,6 +421,116 @@ button {
   color: #8ba0af;
   font-weight: 400;
 }
+.location-tools {
+  position: relative;
+  z-index: 510;
+  margin: 0 0 12px;
+}
+.location-search {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+  border: 1px solid #263e4e;
+  border-radius: 7px;
+  background: #0b1926;
+}
+.location-search > span {
+  color: #7f94a5;
+  font-size: 19px;
+}
+.location-search input {
+  flex: 1;
+  min-width: 80px;
+  height: 30px;
+  padding: 0 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #e7eef4;
+}
+.location-search input::placeholder {
+  color: #718797;
+}
+.location-search button {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid #286253;
+  border-radius: 5px;
+  background: #103128;
+  color: #8ae6ca;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.location-search button:hover {
+  border-color: #54e2c1;
+}
+.location-search button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.location-search .locate-button {
+  border-color: #294151;
+  background: #102231;
+  color: #b3c5d0;
+}
+.location-status,
+.location-hint {
+  display: block;
+  margin: 6px 2px 0;
+  color: #8198a7;
+  font-size: 10px;
+}
+.location-hint {
+  color: #637c8c;
+  font-size: 9px;
+}
+.location-attribution {
+  display: block;
+  margin: 4px 2px 0;
+  color: #637c8c;
+  font-size: 9px;
+}
+.location-attribution a {
+  color: #8daab9;
+}
+.location-results {
+  position: absolute;
+  z-index: 520;
+  top: 46px;
+  left: 0;
+  right: 0;
+  display: grid;
+  overflow: hidden;
+  border: 1px solid #294354;
+  border-radius: 7px;
+  background: #0b1926;
+  box-shadow: 0 12px 30px #0008;
+}
+.location-results button {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid #1e3242;
+  background: transparent;
+  color: #dce9ee;
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+}
+.location-results button:last-child {
+  border-bottom: 0;
+}
+.location-results button:hover {
+  background: #132938;
+}
+.location-results button span {
+  margin-right: 9px;
+  color: var(--accent);
+}
 .map-toolbar {
   display: flex;
   align-items: end;
@@ -511,6 +621,26 @@ button {
 .plane-icon-wrap {
   background: none !important;
   border: 0 !important;
+}
+.watch-pin-wrap {
+  border: 0 !important;
+  background: transparent !important;
+}
+.watch-pin {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 2px solid #07121d;
+  border-radius: 50% 50% 50% 2px;
+  background: #54e2c1;
+  box-shadow: 0 2px 8px #0009;
+  color: #082019;
+  font-size: 10px;
+  transform: rotate(-45deg);
+}
+.watch-pin::first-letter {
+  transform: rotate(45deg);
 }
 .plane-icon {
   width: 32px;
@@ -752,6 +882,14 @@ button {
   border: 1px solid #294151;
   border-radius: 6px;
   font-size: 18px;
+}
+.refresh-label-button {
+  width: auto;
+  min-width: 112px;
+  padding: 0 9px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .refresh-button:hover,
 .reconnect-button:hover {
@@ -1477,6 +1615,18 @@ button {
   }
   .map-heading h1 {
     font-size: 25px;
+  }
+  .location-search {
+    flex-wrap: wrap;
+  }
+  .location-search input {
+    flex-basis: calc(100% - 32px);
+  }
+  .location-search button {
+    flex: 1;
+  }
+  .location-hint {
+    line-height: 1.5;
   }
   .map-frame {
     height: 52vh;

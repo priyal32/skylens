@@ -4,9 +4,11 @@ import {
   MapContainer,
   Marker,
   Polyline,
+  Popup,
   TileLayer,
   Tooltip,
   useMap,
+  useMapEvents,
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet.heat";
@@ -16,7 +18,9 @@ const DEFAULT_ZONE = { latitude: 40.7128, longitude: -74.006, radiusKm: 50 };
 const MAX_RETRY_MS = 30000;
 const CARTO_API_KEY = import.meta.env.VITE_CARTO_API_KEY?.trim();
 const CARTO_TILE_URL = `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png${CARTO_API_KEY ? `?key=${encodeURIComponent(CARTO_API_KEY)}` : ""}`;
-const CARTO_DARK_URL = `https://basemaps.cartocdn.com/rastertiles/dark_matter/{z}/{x}/{y}.png${CARTO_API_KEY ? `?key=${encodeURIComponent(CARTO_API_KEY)}` : ""}`;
+const CARTO_DARK_URL = `https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png${CARTO_API_KEY ? `?key=${encodeURIComponent(CARTO_API_KEY)}` : ""}`;
+const ADDRESS_SEARCH_URL = "https://photon.komoot.io/api/";
+const POSTAL_LOOKUP_URL = "https://api.zippopotam.us/us/";
 
 // ─── Utility helpers ───────────────────────────────────────────────────────────
 
@@ -112,6 +116,30 @@ function Recenter({ center, zoom, pulse }) {
       map.flyTo(center, zoom, { duration: 0.8 });
   }, [center, map, pulse, zoom]);
   return null;
+}
+
+function MapLocationPicker({ onPick }) {
+  useMapEvents({
+    click(event) {
+      onPick(event.latlng.lat, event.latlng.lng);
+    },
+  });
+  return null;
+}
+
+function makePlaceLabel(properties = {}) {
+  return [
+    properties.name,
+    properties.housenumber && properties.street
+      ? `${properties.housenumber} ${properties.street}`
+      : properties.street,
+    properties.city ?? properties.locality ?? properties.district,
+    properties.state,
+    properties.country,
+  ]
+    .filter(Boolean)
+    .filter((part, index, parts) => parts.indexOf(part) === index)
+    .join(", ");
 }
 
 function HeatmapLayer({ flights }) {
@@ -275,7 +303,7 @@ function ShortcutsPanel({ onClose }) {
             <td>
               <kbd>R</kbd>
             </td>
-            <td>Request snapshot</td>
+            <td>Fetch latest OpenSky snapshot</td>
           </tr>
           <tr>
             <td>
@@ -323,6 +351,15 @@ function App() {
   const [zoneEditorOpen, setZoneEditorOpen] = useState(false);
   const [zoneSaving, setZoneSaving] = useState(false);
   const [zoneError, setZoneError] = useState("");
+  const [watchPin, setWatchPin] = useState({
+    latitude: DEFAULT_ZONE.latitude,
+    longitude: DEFAULT_ZONE.longitude,
+    label: "Default watch zone",
+  });
+  const [locationQuery, setLocationQuery] = useState("");
+  const [locationResults, setLocationResults] = useState([]);
+  const [locationStatus, setLocationStatus] = useState("");
+  const [locationSearching, setLocationSearching] = useState(false);
   const [selected, setSelected] = useState(null);
   const [routeDetails, setRouteDetails] = useState(null);
   const [routeLoading, setRouteLoading] = useState(false);
@@ -346,6 +383,8 @@ function App() {
   const retryTimer = useRef(null);
   const searchRef = useRef(null);
   const seenZoneAlertIds = useRef(new Set());
+  const locationRequested = useRef(false);
+  const lastAddressSearchAt = useRef(0);
 
   const {
     profiles,
@@ -354,22 +393,53 @@ function App() {
     setActive: setActiveProfile,
   } = useProfiles();
 
-  // Load watch zone and ingestion status on mount
+  // Load the saved watch zone, then center on the browser's location when allowed.
   useEffect(() => {
     let active = true;
+    const useCurrentLocation = (radiusKm) => {
+      if (locationRequested.current) return;
+      if (!navigator.geolocation) {
+        if (active) setLocationStatus("Search for a ZIP code or address to choose a location.");
+        return;
+      }
+      locationRequested.current = true;
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+          if (active) {
+            applyWatchLocation(
+              coords.latitude,
+              coords.longitude,
+              "Your current location",
+              radiusKm,
+            );
+          }
+        },
+        () => {
+          if (active) setLocationStatus("Using your saved watch zone.");
+        },
+        { enableHighAccuracy: false, maximumAge: 300000, timeout: 10000 },
+      );
+    };
+
     fetch("/realtime/watch-zone")
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((z) => {
         if (active) {
           setZone(z);
+          setWatchPin({
+            latitude: z.latitude,
+            longitude: z.longitude,
+            label: "Saved watch zone",
+          });
           setZoneForm({
             latitude: String(z.latitude),
             longitude: String(z.longitude),
             radiusKm: String(z.radiusKm),
           });
+          useCurrentLocation(z.radiusKm);
         }
       })
-      .catch(() => {});
+      .catch(() => useCurrentLocation(DEFAULT_ZONE.radiusKm));
     fetch("/ingestion/status")
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((s) => {
@@ -385,7 +455,21 @@ function App() {
   }, []);
 
   const flights = update?.flights ?? [];
-  const nearbyFlights = update?.nearbyFlights ?? [];
+  const nearbyFlights = useMemo(
+    () =>
+      flights
+        .filter(
+          (flight) =>
+            Number.isFinite(flight.latitude) &&
+            Number.isFinite(flight.longitude),
+        )
+        .map((flight) => ({
+          flight,
+          distanceKm: distanceFromZoneKm(flight, zone),
+        }))
+        .filter((item) => item.distanceKm <= zone.radiusKm),
+    [flights, zone.latitude, zone.longitude, zone.radiusKm],
+  );
   const visibleFlights = useMemo(
     () => (nearbyOnly ? nearbyFlights.map((item) => item.flight) : flights),
     [nearbyOnly, nearbyFlights, flights],
@@ -405,6 +489,16 @@ function App() {
       zone.longitude ?? DEFAULT_ZONE.longitude,
     ],
     [zone.latitude, zone.longitude],
+  );
+  const watchPinIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: "watch-pin-wrap",
+        html: '<span class="watch-pin" aria-hidden="true">●</span>',
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      }),
+    [],
   );
 
   // WebSocket
@@ -545,14 +639,128 @@ function App() {
     }
   }
 
+  function applyWatchLocation(latitude, longitude, label, radiusKm = zone.radiusKm) {
+    const next = { latitude, longitude, radiusKm };
+    setZone(next);
+    setZoneForm((form) => ({ ...form, radiusKm: String(radiusKm) }));
+    setWatchPin({ latitude, longitude, label });
+    setRecenter((value) => value + 1);
+    setSelected(null);
+    setLocationResults([]);
+    setLocationStatus(`${label} · watch zone moved`);
+    setZoneError("");
+
+    fetch("/realtime/watch-zone", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(next),
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error(`Save failed (${response.status})`);
+        return response.json();
+      })
+      .then((saved) => setZone(saved))
+      .catch(() => {
+        setLocationStatus(`${label} · map moved; backend zone was not saved`);
+      });
+  }
+
+  async function searchLocation(event) {
+    event.preventDefault();
+    const search = locationQuery.trim();
+    if (!search || locationSearching) return;
+    const elapsed = Date.now() - lastAddressSearchAt.current;
+    if (elapsed < 1100) {
+      setLocationStatus("Please wait a moment before searching again.");
+      return;
+    }
+    lastAddressSearchAt.current = Date.now();
+    setLocationSearching(true);
+    setLocationResults([]);
+    setLocationStatus("Searching for that place…");
+    try {
+      if (/^\d{5}(?:-\d{4})?$/.test(search)) {
+        const zip = search.slice(0, 5);
+        const response = await fetch(
+          `${POSTAL_LOOKUP_URL}${encodeURIComponent(zip)}`,
+        );
+        if (!response.ok) throw new Error("That ZIP code was not found.");
+        const data = await response.json();
+        const results = (data.places ?? []).map((place) => ({
+          latitude: Number(place.latitude),
+          longitude: Number(place.longitude),
+          label: [place["place name"], place.state, data["post code"]]
+            .filter(Boolean)
+            .join(", "),
+        }));
+        if (!results.length) throw new Error("That ZIP code was not found.");
+        if (results.length === 1) {
+          const place = results[0];
+          applyWatchLocation(place.latitude, place.longitude, place.label);
+        } else {
+          setLocationResults(results);
+          setLocationStatus("Choose a place for that ZIP code.");
+        }
+      } else {
+        const params = new URLSearchParams({
+          q: search,
+          limit: "5",
+          lat: String(zone.latitude),
+          lon: String(zone.longitude),
+        });
+        const response = await fetch(`${ADDRESS_SEARCH_URL}?${params}`);
+        if (!response.ok) throw new Error("Address search is unavailable.");
+        const data = await response.json();
+        const results = (data.features ?? [])
+          .map((feature) => ({
+            latitude: Number(feature.geometry?.coordinates?.[1]),
+            longitude: Number(feature.geometry?.coordinates?.[0]),
+            label: makePlaceLabel(feature.properties),
+          }))
+          .filter(
+            (place) =>
+              Number.isFinite(place.latitude) &&
+              Number.isFinite(place.longitude),
+          );
+        if (!results.length) throw new Error("No matching places found.");
+        setLocationResults(results);
+        setLocationStatus("Choose the matching place.");
+      }
+    } catch (error) {
+      setLocationStatus(
+        error instanceof Error ? error.message : "Place search failed.",
+      );
+    } finally {
+      setLocationSearching(false);
+    }
+  }
+
+  function useCurrentLocation() {
+    if (!navigator.geolocation) {
+      setLocationStatus("Location access is not available in this browser.");
+      return;
+    }
+    setLocationStatus("Finding your location…");
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) =>
+        applyWatchLocation(
+          coords.latitude,
+          coords.longitude,
+          "Your current location",
+        ),
+      () => setLocationStatus("Could not access your location. Check browser permission."),
+      { enableHighAccuracy: false, maximumAge: 300000, timeout: 10000 },
+    );
+  }
+
   async function saveWatchZone(event) {
     event.preventDefault();
     setZoneSaving(true);
     setZoneError("");
     try {
       const payload = {
-        latitude: Number(zoneForm.latitude),
-        longitude: Number(zoneForm.longitude),
+        latitude: zone.latitude,
+        longitude: zone.longitude,
         radiusKm: Number(zoneForm.radiusKm),
       };
       const r = await fetch("/realtime/watch-zone", {
@@ -573,6 +781,7 @@ function App() {
       }
       const saved = await r.json();
       setZone(saved);
+      setWatchPin((pin) => ({ ...pin, latitude: saved.latitude, longitude: saved.longitude }));
       setZoneEditorOpen(false);
     } catch (err) {
       setZoneError(
@@ -607,25 +816,12 @@ function App() {
   }
 
   function applyProfile(profileZone) {
-    // push to backend
-    fetch("/realtime/watch-zone", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(profileZone),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((z) => {
-        if (z) {
-          setZone(z);
-          setZoneForm({
-            latitude: String(z.latitude),
-            longitude: String(z.longitude),
-            radiusKm: String(z.radiusKm),
-          });
-          setRecenter((v) => v + 1);
-        }
-      })
-      .catch(() => {});
+    applyWatchLocation(
+      profileZone.latitude,
+      profileZone.longitude,
+      profileZone.name,
+      profileZone.radiusKm,
+    );
   }
 
   const selectedFlight =
@@ -646,23 +842,34 @@ function App() {
       return;
     }
     let active = true;
+    let pollTimer;
     setRouteDetails(null);
     setRouteLoading(true);
-    fetch(
-      `/flights/${encodeURIComponent(selectedFlight.icao24)}/route?callsign=${encodeURIComponent(selectedCallsign)}`,
-    )
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((d) => {
-        if (active) setRouteDetails(d);
-      })
-      .catch(() => {
-        if (active) setRouteDetails({ status: "provider_error" });
-      })
-      .finally(() => {
-        if (active) setRouteLoading(false);
-      });
+    const loadRoute = async () => {
+      try {
+        const response = await fetch(
+          `/flights/${encodeURIComponent(selectedFlight.icao24)}/route?callsign=${encodeURIComponent(selectedCallsign)}`,
+        );
+        if (!response.ok) throw new Error("Route lookup failed");
+        const details = await response.json();
+        if (!active) return;
+        setRouteDetails(details);
+        if (details.status === "pending") {
+          pollTimer = window.setTimeout(loadRoute, 5_000);
+        } else {
+          setRouteLoading(false);
+        }
+      } catch {
+        if (active) {
+          setRouteDetails({ status: "provider_error" });
+          setRouteLoading(false);
+        }
+      }
+    };
+    loadRoute();
     return () => {
       active = false;
+      window.clearTimeout(pollTimer);
     };
   }, [selected, selectedCallsign, Boolean(selectedFlight)]);
 
@@ -690,10 +897,12 @@ function App() {
               className={`ingestion-toggle ${ingestionRunning ? "running" : ""}`}
               onClick={toggleIngestion}
               title={
-                ingestionRunning ? "Stop auto-publish" : "Start auto-publish"
+                ingestionRunning
+                  ? "Pause automatic OpenSky snapshots"
+                  : "Start automatic OpenSky snapshots"
               }
             >
-              {ingestionRunning ? "⏹ AUTO" : "▶ AUTO"}
+                {ingestionRunning ? "⏹ AUTO ON" : "▶ AUTO"}
             </button>
           )}
           <button
@@ -795,6 +1004,52 @@ function App() {
             </div>
           </div>
 
+          <div className="location-tools">
+            <form className="location-search" onSubmit={searchLocation}>
+              <span aria-hidden="true">⌕</span>
+              <input
+                aria-label="Search by US ZIP code or address"
+                value={locationQuery}
+                onChange={(event) => setLocationQuery(event.target.value)}
+                placeholder="Enter a ZIP code or address"
+              />
+              <button type="submit" disabled={locationSearching || !locationQuery.trim()}>
+                {locationSearching ? "Searching…" : "Find place"}
+              </button>
+              <button
+                className="locate-button"
+                type="button"
+                onClick={useCurrentLocation}
+              >
+                ◎ My location
+              </button>
+            </form>
+            {locationStatus && (
+              <p className="location-status" role="status">{locationStatus}</p>
+            )}
+            {locationResults.length > 0 && (
+              <div className="location-results" aria-label="Place search results">
+                {locationResults.map((place, index) => (
+                  <button
+                    type="button"
+                    key={`${place.latitude}-${place.longitude}-${index}`}
+                    onClick={() =>
+                      applyWatchLocation(place.latitude, place.longitude, place.label)
+                    }
+                  >
+                    <span>⌖</span>{place.label || "Selected place"}
+                  </button>
+                ))}
+              </div>
+            )}
+            <span className="location-hint">
+              Click the map to drop a pin and move your watch zone. Panning alone won’t request new flight data.
+            </span>
+            <span className="location-attribution">
+              Address search by <a href="https://github.com/komoot/photon" target="_blank" rel="noreferrer">Photon</a> · ZIP lookup by <a href="https://www.zippopotam.us/" target="_blank" rel="noreferrer">Zippopotam.us</a>
+            </span>
+          </div>
+
           <div className="map-frame">
             {!connected && (
               <div className="map-notice" role="status">
@@ -820,6 +1075,15 @@ function App() {
               className="flight-map"
             >
               <Recenter center={center} zoom={8} pulse={recenter} />
+              <MapLocationPicker
+                onPick={(latitude, longitude) =>
+                  applyWatchLocation(
+                    latitude,
+                    longitude,
+                    `Map pin ${latitude.toFixed(3)}, ${longitude.toFixed(3)}`,
+                  )
+                }
+              />
               <TileLayer
                 key={tileUrl}
                 attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
@@ -837,6 +1101,12 @@ function App() {
                   dashArray: "7 8",
                 }}
               />
+              <Marker
+                position={[watchPin.latitude, watchPin.longitude]}
+                icon={watchPinIcon}
+              >
+                <Popup>{watchPin.label}</Popup>
+              </Marker>
               {showHeatmap && <HeatmapLayer flights={flights} />}
               {showTrails && selected && (
                 <AircraftTrail positions={trailPositions} />
@@ -892,7 +1162,7 @@ function App() {
           <div className="stat-strip">
             <Metric
               label="In watch zone"
-              value={update?.nearbyFlightCount ?? 0}
+              value={nearbyFlights.length}
               unit="AIRCRAFT"
               icon="⌖"
             />
@@ -932,12 +1202,12 @@ function App() {
                   {zoneEditorOpen ? "Close zone" : "Edit zone"}
                 </button>
                 <button
-                  className="refresh-button"
-                  title="Request snapshot"
+                  className="refresh-button refresh-label-button"
+                  title="Fetch the latest global flight snapshot from OpenSky"
                   disabled={publishState === "publishing"}
                   onClick={publishSnapshot}
                 >
-                  {publishState === "publishing" ? "…" : "↻"}
+                  {publishState === "publishing" ? "Fetching…" : "↻ Refresh flights"}
                 </button>
               </div>
             </div>
@@ -946,40 +1216,9 @@ function App() {
               <form className="zone-editor" onSubmit={saveWatchZone}>
                 <div className="zone-editor-heading">
                   <strong>Watch zone settings</strong>
-                  <span>Applies to upcoming flight updates</span>
+                  <span>Choose a place with search or a map pin</span>
                 </div>
                 <div className="zone-fields">
-                  <label>
-                    LATITUDE
-                    <input
-                      type="number"
-                      required
-                      min="-90"
-                      max="90"
-                      step="any"
-                      value={zoneForm.latitude}
-                      onChange={(e) =>
-                        setZoneForm((f) => ({ ...f, latitude: e.target.value }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    LONGITUDE
-                    <input
-                      type="number"
-                      required
-                      min="-180"
-                      max="180"
-                      step="any"
-                      value={zoneForm.longitude}
-                      onChange={(e) =>
-                        setZoneForm((f) => ({
-                          ...f,
-                          longitude: e.target.value,
-                        }))
-                      }
-                    />
-                  </label>
                   <label className="radius-field">
                     RADIUS · KM
                     <input
@@ -1015,13 +1254,7 @@ function App() {
                         key={p.id}
                         type="button"
                         className="preset-chip"
-                        onClick={() => {
-                          setZoneForm({
-                            latitude: String(p.latitude),
-                            longitude: String(p.longitude),
-                            radiusKm: String(p.radiusKm),
-                          });
-                        }}
+                        onClick={() => applyProfile(p)}
                       >
                         {p.name}
                       </button>
@@ -1070,7 +1303,7 @@ function App() {
                   <p>
                     {update
                       ? "Try another search or switch to all aircraft."
-                      : "Publish a snapshot to see aircraft."}
+                      : "Fetch the latest OpenSky snapshot. Your map location can change independently."}
                   </p>
                   {!update && (
                     <button
@@ -1079,8 +1312,8 @@ function App() {
                       disabled={publishState === "publishing"}
                     >
                       {publishState === "publishing"
-                        ? "Requesting…"
-                        : "Request snapshot"}
+                        ? "Fetching…"
+                        : "Fetch latest flights"}
                     </button>
                   )}
                 </div>
@@ -1148,7 +1381,14 @@ function App() {
                 <div className="route-unavailable">
                   <span>FLIGHT ROUTE</span>
                   {routeLoading ? (
-                    <strong>Looking up {selectedCallsign || "flight"}…</strong>
+                    <>
+                      <strong>
+                        Waiting for route batch: {selectedCallsign || "flight"}…
+                      </strong>
+                      <p>
+                        ADSB.im batches requests for 30 seconds before sending them.
+                      </p>
+                    </>
                   ) : ["matched", "uncertain"].includes(
                       routeDetails?.status,
                     ) ? (
@@ -1171,16 +1411,17 @@ function App() {
                       </p>
                       <small>
                         {routeDetails.status === "uncertain"
-                          ? "Uncertain match. "
+                          ? "Unverified route estimate. "
                           : ""}
                         Route data:{" "}
                         <a
-                          href="https://www.adsbdb.com/"
+                          href="https://adsb.im/"
                           target="_blank"
                           rel="noreferrer"
                         >
                           {routeDetails.provider}
                         </a>
+                        . Routes are callsign estimates, not live flight plans.
                       </small>
                     </>
                   ) : (
@@ -1196,7 +1437,7 @@ function App() {
                                 ? "No usable callsign"
                                 : "No route match"}
                       </strong>
-                      <p>SkyLens checks ADSBDB's route database by callsign.</p>
+                      <p>SkyLens checks ADSB.im's route data by callsign.</p>
                     </>
                   )}
                 </div>
