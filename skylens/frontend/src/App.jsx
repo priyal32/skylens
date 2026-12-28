@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Circle,
+  CircleMarker,
   MapContainer,
   Marker,
   Polyline,
@@ -152,10 +153,11 @@ function HeatmapLayer({ flights }) {
   // Create the layer once on mount, destroy once on unmount
   useEffect(() => {
     layerRef.current = new HeatLayer([], {
-      radius: 22,
-      blur: 18,
-      maxZoom: 10,
-      gradient: { 0.3: "#78adff", 0.6: "#54e2c1", 1.0: "#f4d35e" },
+      radius: 34,
+      blur: 26,
+      minOpacity: 0.28,
+      maxZoom: 12,
+      gradient: { 0.25: "#4d8fff", 0.48: "#38cdb8", 0.72: "#a9e66e", 1: "#ffbb68" },
     }).addTo(map);
     return () => {
       if (layerRef.current) {
@@ -172,7 +174,7 @@ function HeatmapLayer({ flights }) {
       .filter(
         (f) => Number.isFinite(f.latitude) && Number.isFinite(f.longitude),
       )
-      .map((f) => [f.latitude, f.longitude, 0.5]);
+      .map((f) => [f.latitude, f.longitude, 0.9]);
     layerRef.current.setLatLngs(points);
   }, [flights]);
 
@@ -183,15 +185,26 @@ function AircraftTrail({ positions }) {
   if (!positions || positions.length < 2) return null;
   const latlngs = positions.map((p) => [p.latitude, p.longitude]);
   return (
-    <Polyline
-      positions={latlngs}
-      pathOptions={{
-        color: "#54e2c1",
-        weight: 2,
-        opacity: 0.55,
-        dashArray: "4 6",
-      }}
-    />
+    <>
+      <Polyline
+        positions={latlngs}
+        pathOptions={{ color: "#54e2c1", weight: 9, opacity: 0.2, lineCap: "round", lineJoin: "round" }}
+      />
+      <Polyline
+        positions={latlngs}
+        pathOptions={{ color: "#68f0d0", weight: 3.5, opacity: 0.95, lineCap: "round", lineJoin: "round" }}
+      />
+      <CircleMarker
+        center={latlngs[0]}
+        radius={4}
+        pathOptions={{ color: "#d6fff5", weight: 2, fillColor: "#54e2c1", fillOpacity: 1 }}
+      />
+      <CircleMarker
+        center={latlngs[latlngs.length - 1]}
+        radius={6}
+        pathOptions={{ color: "#fff", weight: 2, fillColor: "#54e2c1", fillOpacity: 1 }}
+      />
+    </>
   );
 }
 
@@ -354,6 +367,7 @@ function ShortcutsPanel({ onClose }) {
 
 function App() {
   const [connection, setConnection] = useState("connecting");
+  const [activeView, setActiveView] = useState("live");
   const [retry, setRetry] = useState(0);
   const [recenter, setRecenter] = useState(0);
   const [update, setUpdate] = useState(null);
@@ -387,8 +401,8 @@ function App() {
   const [alertHistory, setAlertHistory] = useState([]);
   // UI toggles
   const [showHeatmap, setShowHeatmap] = useState(false);
-  const [showTrails, setShowTrails] = useState(true);
-  const [darkMap, setDarkMap] = useState(true);
+  const [showTrails, setShowTrails] = useState(false);
+  const [darkMap, setDarkMap] = useState(false);
   const [profilesOpen, setProfilesOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [ingestionRunning, setIngestionRunning] = useState(false);
@@ -965,10 +979,6 @@ function App() {
             SKY<span>LENS</span>
           </span>
         </a>
-        <div className="topbar-context">
-          <span className="context-dot" /> AIRSPACE MONITOR{" "}
-          <span className="context-divider">/</span> ACTIVE WATCH ZONE
-        </div>
         <div className="topbar-controls">
           {ingestionAvailable && (
             <button
@@ -980,7 +990,7 @@ function App() {
                   : "Start automatic OpenSky snapshots"
               }
             >
-              {ingestionRunning ? "⏹ AUTO ON" : "▶ AUTO"}
+              {ingestionRunning ? "Auto on" : "Auto off"}
             </button>
           )}
           <button
@@ -1031,6 +1041,23 @@ function App() {
         </div>
       </header>
 
+      <nav className="app-nav" aria-label="Main navigation">
+        <button
+          className={activeView === "live" ? "active" : ""}
+          onClick={() => setActiveView("live")}
+          aria-current={activeView === "live" ? "page" : undefined}
+        >
+          <span>◎</span> Live airspace
+        </button>
+        <button
+          className={activeView === "history" ? "active" : ""}
+          onClick={() => setActiveView("history")}
+          aria-current={activeView === "history" ? "page" : undefined}
+        >
+          <span>▤</span> Traffic &amp; history
+        </button>
+      </nav>
+
       {profilesOpen && (
         <div className="topbar-dropdown">
           <ProfilesPanel
@@ -1046,45 +1073,97 @@ function App() {
         </div>
       )}
 
+      {activeView === "live" ? (
       <section className="workspace">
         <div className="map-column">
           <div className="map-heading">
             <div>
-              <p className="eyebrow">LIVE FLIGHT TRACKING</p>
-              <h1>
-                Air traffic <span>around you.</span>
-              </h1>
+              <p className="eyebrow">YOUR LIVE AIRSPACE VIEW</p>
+              <h1>Explore nearby aircraft</h1>
+              <p className="map-subtitle">
+                See aircraft positions from the latest OpenSky snapshot.
+              </p>
             </div>
             <div className="map-toolbar">
               <button
                 className={`toolbar-toggle ${showHeatmap ? "active" : ""}`}
                 onClick={() => setShowHeatmap((v) => !v)}
-                title="Toggle heatmap (H)"
+                title="Show where aircraft cluster in this snapshot (H)"
               >
-                Heatmap
+                Density
               </button>
               <button
                 className={`toolbar-toggle ${showTrails ? "active" : ""}`}
                 onClick={() => setShowTrails((v) => !v)}
-                title="Toggle trails (T)"
+                title={
+                  selected
+                    ? "Show recent snapshot positions for the selected aircraft (T)"
+                    : "Select an aircraft first to show its recent path"
+                }
+                disabled={!selected}
               >
-                Trails
+                Selected trail
               </button>
-              <button
-                className={`toolbar-toggle ${!darkMap ? "active" : ""}`}
-                onClick={() => setDarkMap((v) => !v)}
-                title="Toggle map style (M)"
-              >
-                Light
-              </button>
-              <div className="last-update">
-                <span className="last-update-label">LAST UPDATE</span>
-                <strong>{timeLabel(update?.receivedAt)}</strong>
+              <div className="map-style-control" aria-label="Map style">
+                <button
+                  className={!darkMap ? "active" : ""}
+                  onClick={() => setDarkMap(false)}
+                  title="Use the light map"
+                >
+                  Light
+                </button>
+                <button
+                  className={darkMap ? "active" : ""}
+                  onClick={() => setDarkMap(true)}
+                  title="Use the dark map"
+                >
+                  Dark
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="quick-guide" aria-label="How to use SkyLens">
+            <div className="quick-guide-title">
+              <span className="guide-spark">✦</span>
+              <div>
+                <strong>New to SkyLens?</strong>
+                <span>Three quick steps to explore</span>
+              </div>
+            </div>
+            <div className="guide-step">
+              <span>1</span>
+              <div>
+                <strong>Choose an area</strong>
+                <small>Search, use your location, or click the map.</small>
+              </div>
+            </div>
+            <div className="guide-step">
+              <span>2</span>
+              <div>
+                <strong>Select an aircraft</strong>
+                <small>Click a plane or choose it from the list.</small>
+              </div>
+            </div>
+            <div className="guide-step">
+              <span>3</span>
+              <div>
+                <strong>Refresh when needed</strong>
+                <small>Moving the map doesn’t fetch new flights.</small>
               </div>
             </div>
           </div>
 
           <div className="location-tools">
+            <div className="location-tools-heading">
+              <div>
+                <span className="section-number">01</span>
+                <strong>Choose your watch area</strong>
+              </div>
+              <span className="watch-place-label" title={watchPin.label}>
+                <i /> {watchPin.label}
+              </span>
+            </div>
             <form className="location-search" onSubmit={searchLocation}>
               <span aria-hidden="true">⌕</span>
               <input
@@ -1136,8 +1215,7 @@ function App() {
               </div>
             )}
             <span className="location-hint">
-              Click the map to drop a pin and move your watch zone. Panning
-              alone won’t request new flight data.
+              Click the map to move the pin. Dragging only changes the view.
             </span>
             <span className="location-attribution">
               Address search by{" "}
@@ -1156,6 +1234,18 @@ function App() {
               >
                 Zippopotam.us
               </a>
+            </span>
+          </div>
+
+          <div className="map-summary">
+            <strong>
+              {nearbyFlights.length} aircraft in your area
+            </strong>
+            <span>
+              {update?.normalizedFlightCount ?? 0} positioned in this snapshot
+            </span>
+            <span className="map-summary-time">
+              Updated {timeLabel(update?.receivedAt)}
             </span>
           </div>
 
@@ -1216,7 +1306,7 @@ function App() {
               >
                 <Popup>{watchPin.label}</Popup>
               </Marker>
-              {showHeatmap && <HeatmapLayer flights={flights} />}
+              {showHeatmap && <HeatmapLayer flights={filteredFlights} />}
               {showTrails && selected && (
                 <AircraftTrail positions={trailPositions} />
               )}
@@ -1243,6 +1333,26 @@ function App() {
                 );
               })}
             </MapContainer>
+            {showHeatmap && (
+              <div className="map-layer-note">
+                <strong>Traffic density</strong>
+                <span>
+                  {filteredFlights.length
+                    ? "Brighter areas mean more aircraft close together in this snapshot."
+                    : "No aircraft in this view to form a density pattern."}
+                </span>
+              </div>
+            )}
+            {showTrails && selected && (
+              <div className="map-layer-note trail-layer-note">
+                <strong>Recent path</strong>
+                <span>
+                  {trailPositions.length > 1
+                    ? `${trailPositions.length} recorded positions for the selected aircraft.`
+                    : "Needs two snapshots. Auto updates build a path; manual refresh adds occasional points."}
+                </span>
+              </div>
+            )}
             <div className="map-legend">
               <span>
                 <i className="legend-plane">✈</i> AIRCRAFT
@@ -1251,11 +1361,11 @@ function App() {
                 <i className="legend-zone" /> WATCH ZONE
               </span>
               <span className="alt-legend">
-                <span style={{ color: "#a8d8a8" }}>■</span> GND
-                <span style={{ color: "#f4d35e" }}>■</span> LOW
-                <span style={{ color: "#78adff" }}>■</span> MED
-                <span style={{ color: "#54e2c1" }}>■</span> HIGH
-                <span style={{ color: "#c084fc" }}>■</span> CRUISE
+                <span title="On the ground" style={{ color: "#a8d8a8" }}>■ GND</span>
+                <span title="Below 3 km" style={{ color: "#f4d35e" }}>■ LOW</span>
+                <span title="3–8 km altitude" style={{ color: "#78adff" }}>■ MID</span>
+                <span title="Above 8 km" style={{ color: "#54e2c1" }}>■ HIGH</span>
+                <span title="Above 11 km" style={{ color: "#c084fc" }}>■ CRUISE</span>
               </span>
             </div>
             <button
@@ -1268,43 +1378,23 @@ function App() {
             <div className="map-attribution-note">POSITIONS FROM OPENSKY</div>
           </div>
 
-          <div className="stat-strip">
-            <Metric
-              label="In watch zone"
-              value={update?.nearbyFlightCount ?? nearbyFlights.length}
-              unit="AIRCRAFT"
-              icon="⌖"
-            />
-            <Metric
-              label="Tracked in snapshot"
-              value={update?.normalizedFlightCount ?? 0}
-              unit="POSITIONED"
-              icon="✈"
-            />
-            <Metric
-              label="Snapshots received"
-              value={update?.snapshotsConsumed ?? 0}
-              unit="TOTAL"
-              icon="◷"
-            />
-            <Metric
-              label="Watch radius"
-              value={number(zone.radiusKm, 0)}
-              unit="KILOMETERS"
-              icon="◎"
-            />
-          </div>
         </div>
 
         <div className="side-column">
           <aside className="flight-panel">
             <div className="panel-topline">
               <div>
-                <p className="eyebrow">LOCAL TRAFFIC</p>
+                <p className="eyebrow">FLIGHT LIST</p>
                 <h2>
-                  {nearbyOnly ? "Nearby aircraft" : "All aircraft"}{" "}
+                  {nearbyOnly ? "Inside your area" : "All aircraft on map"}{" "}
                   <span className="count-badge">{filteredFlights.length}</span>
                 </h2>
+                <p className="panel-description">
+                  {nearbyOnly
+                    ? `Within ${number(zone.radiusKm, 0)} km of your watch pin.`
+                    : "Every aircraft in the latest snapshot."}
+                  {" "}Select one to see its position and details.
+                </p>
               </div>
               <div className="panel-actions">
                 <button className="zone-edit-button" onClick={openZoneEditor}>
@@ -1406,6 +1496,9 @@ function App() {
               >
                 All on map
               </button>
+              <span className="filter-explainer">
+                {nearbyOnly ? "Filtered by distance" : "No distance filter"}
+              </span>
             </div>
 
             <div className="flight-list" aria-live="polite">
@@ -1414,15 +1507,19 @@ function App() {
                   <span>⌁</span>
                   <strong>
                     {update
-                      ? "No aircraft found"
+                      ? nearbyOnly
+                        ? "No aircraft in this area"
+                        : "No aircraft in this snapshot"
                       : connected
-                        ? "Waiting for air traffic"
-                        : "No live feed yet"}
+                        ? "Ready to find aircraft"
+                        : "Waiting for the live connection"}
                   </strong>
                   <p>
                     {update
-                      ? "Try another search or switch to all aircraft."
-                      : "Fetch the latest OpenSky snapshot. Your map location can change independently."}
+                      ? nearbyOnly
+                        ? "Try a larger watch radius, move the pin, or view all aircraft on the map."
+                        : "Refresh the snapshot to check for newer aircraft positions."
+                      : "Choose a location, then fetch the latest aircraft positions from OpenSky."}
                   </p>
                   {!update && (
                     <button
@@ -1561,6 +1658,10 @@ function App() {
                     </>
                   )}
                 </div>
+                <p className="detail-intro">
+                  Position and altitude come from the latest aircraft report.
+                  ICAO24 is the aircraft’s unique transponder address.
+                </p>
                 <div className="detail-grid">
                   <Detail
                     label="ICAO24"
@@ -1641,14 +1742,40 @@ function App() {
               </span>
             </div>
           </aside>
-          <InsightsPanel />
-          <StatsPanel flights={flights} />
-          <AlertHistoryPanel
-            alerts={alertHistory}
-            onClear={() => setAlertHistory([])}
-          />
         </div>
       </section>
+      ) : (
+        <section className="history-workspace">
+          <div className="history-page-heading">
+            <div>
+              <p className="eyebrow">UNDERSTAND THE TRAFFIC</p>
+              <h1>Traffic &amp; history</h1>
+              <p>
+                Explore this snapshot, saved hourly trends, and watch-zone entries.
+              </p>
+            </div>
+            <button className="back-live-button" onClick={() => setActiveView("live")}>
+              ← Back to live map
+            </button>
+          </div>
+          <div className="history-info-banner">
+            <span>i</span>
+            <p>
+              Live statistics describe the current snapshot. Hourly traffic history
+              needs automatic ingestion and AWS Insights storage. Entry alerts are
+              kept for this browser session only.
+            </p>
+          </div>
+          <div className="history-grid">
+            <StatsPanel flights={flights} />
+            <InsightsPanel />
+            <AlertHistoryPanel
+              alerts={alertHistory}
+              onClear={() => setAlertHistory([])}
+            />
+          </div>
+        </section>
+      )}
 
       {zoneAlerts.length > 0 && (
         <div
@@ -1784,7 +1911,7 @@ function InsightsPanel() {
         <p className="insights-message">
           {state.status === "loading" || state.status === "refreshing"
             ? "Loading saved summaries…"
-            : "No hourly summaries stored yet."}
+            : "No saved hourly traffic yet. Enable automatic ingestion and AWS Insights storage to build history."}
         </p>
       ) : (
         <>

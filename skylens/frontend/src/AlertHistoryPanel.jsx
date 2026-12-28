@@ -23,7 +23,7 @@ export function AlertHistoryPanel({ alerts, onClear }) {
     <section className="alert-history-panel">
       <div className="alert-history-heading">
         <div>
-          <p className="eyebrow">ZONE ENTRIES</p>
+          <p className="eyebrow">THIS BROWSER SESSION</p>
           <h2>
             Alert history
             {alerts.length > 0 && (

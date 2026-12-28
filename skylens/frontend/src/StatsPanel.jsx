@@ -117,9 +117,12 @@ export function StatsPanel({ flights }) {
     return (
       <section className="stats-panel">
         <div className="stats-heading">
-          <p className="eyebrow">SNAPSHOT STATISTICS</p>
-          <h2>Stats</h2>
+          <div>
+            <p className="eyebrow">LATEST SNAPSHOT</p>
+            <h2>Aircraft breakdown</h2>
+          </div>
         </div>
+        <p className="stats-intro">This describes one batch of aircraft positions.</p>
         <p className="stats-empty">Waiting for first snapshot…</p>
       </section>
     );
@@ -131,10 +134,14 @@ export function StatsPanel({ flights }) {
     <section className="stats-panel">
       <div className="stats-heading">
         <div>
-          <p className="eyebrow">SNAPSHOT STATISTICS</p>
-          <h2>Stats</h2>
+          <p className="eyebrow">LATEST SNAPSHOT</p>
+          <h2>Aircraft breakdown</h2>
         </div>
       </div>
+      <p className="stats-intro">
+        This describes one batch of aircraft positions. Peaks track this page
+        visit.
+      </p>
 
       {/* Ground / Airborne split */}
       <div className="stats-split-bar">
@@ -190,7 +197,7 @@ export function StatsPanel({ flights }) {
       {/* Top countries */}
       {topCountries.length > 0 && (
         <>
-          <p className="stats-section-label">TOP ORIGIN COUNTRIES</p>
+          <p className="stats-section-label">COUNTRY BY AIRCRAFT REGISTRATION</p>
           <ol className="stats-countries">
             {topCountries.map(([country, count]) => (
               <li key={country}>
