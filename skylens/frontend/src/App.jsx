@@ -11,7 +11,7 @@ import {
   useMapEvents,
 } from "react-leaflet";
 import L from "leaflet";
-import "leaflet.heat";
+import { HeatLayer } from "leaflet.heat";
 import { useProfiles } from "./useProfiles.js";
 import { StatsPanel } from "./StatsPanel.jsx";
 import { AlertHistoryPanel } from "./AlertHistoryPanel.jsx";
@@ -151,7 +151,7 @@ function HeatmapLayer({ flights }) {
 
   // Create the layer once on mount, destroy once on unmount
   useEffect(() => {
-    layerRef.current = L.heatLayer([], {
+    layerRef.current = new HeatLayer([], {
       radius: 22,
       blur: 18,
       maxZoom: 10,
