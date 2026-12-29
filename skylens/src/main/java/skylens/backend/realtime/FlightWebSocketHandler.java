@@ -31,7 +31,8 @@ public class FlightWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         sessions.remove(session);
-        LOGGER.info("Flight WebSocket disconnected: {}", session.getId());
+        LOGGER.info("Flight WebSocket disconnected: {} (close code {}, reason: {})",
+                session.getId(), status.getCode(), status.getReason());
     }
 
     public int getConnectionCount() {

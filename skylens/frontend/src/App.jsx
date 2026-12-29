@@ -1,28 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Circle,
-  CircleMarker,
-  MapContainer,
-  Marker,
-  Polyline,
-  Popup,
-  TileLayer,
-  Tooltip,
-  useMap,
-  useMapEvents,
-} from "react-leaflet";
-import L from "leaflet";
-import { HeatLayer } from "leaflet.heat";
+import { Map as MapLibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
+import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+import "maplibre-gl/dist/maplibre-gl.css";
 import { useProfiles } from "./useProfiles.js";
 import { StatsPanel } from "./StatsPanel.jsx";
 import { AlertHistoryPanel } from "./AlertHistoryPanel.jsx";
 import { TrendChart } from "./TrendChart.jsx";
 
+setWorkerUrl(mapLibreWorkerUrl);
+
 const DEFAULT_ZONE = { latitude: 40.7128, longitude: -74.006, radiusKm: 50 };
 const MAX_RETRY_MS = 30000;
-const CARTO_API_KEY = import.meta.env.VITE_CARTO_API_KEY?.trim();
-const CARTO_TILE_URL = `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png${CARTO_API_KEY ? `?key=${encodeURIComponent(CARTO_API_KEY)}` : ""}`;
-const CARTO_DARK_URL = `https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png${CARTO_API_KEY ? `?key=${encodeURIComponent(CARTO_API_KEY)}` : ""}`;
+const OPENFREEMAP_STYLE = {
+  light: "https://tiles.openfreemap.org/styles/positron",
+  dark: "https://tiles.openfreemap.org/styles/dark",
+};
 const ADDRESS_SEARCH_URL = "https://photon.komoot.io/api/";
 const POSTAL_LOOKUP_URL = "https://api.zippopotam.us/us/";
 
@@ -96,12 +88,12 @@ function altitudeColor(altitudeM, onGround) {
 }
 
 function createPlaneIcon(heading = 0, selected = false, color = "#54e2c1") {
-  return L.divIcon({
-    className: "plane-icon-wrap",
-    html: `<span class="plane-icon${selected ? " is-selected" : ""}" style="--heading:${Number(heading) || 0}deg;--plane-color:${color}">✈</span>`,
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-  });
+  const element = document.createElement("span");
+  element.className = `plane-icon${selected ? " is-selected" : ""}`;
+  element.style.setProperty("--heading", `${Number(heading) || 0}deg`);
+  element.style.setProperty("--plane-color", color);
+  element.innerHTML = "✈";
+  return element;
 }
 
 function positionSourceName(source) {
@@ -111,24 +103,164 @@ function positionSourceName(source) {
   );
 }
 
-// ─── Map sub-components ───────────────────────────────────────────────────────
+// ─── MapLibre map ──────────────────────────────────────────────────────────────
 
-function Recenter({ center, zoom, pulse }) {
-  const map = useMap();
-  useEffect(() => {
-    if (center?.length === 2 && center.every(Number.isFinite))
-      map.flyTo(center, zoom, { duration: 0.8 });
-  }, [center, map, pulse, zoom]);
-  return null;
+function geoJsonFeatureCollection(features) {
+  return { type: "FeatureCollection", features };
 }
 
-function MapLocationPicker({ onPick }) {
-  useMapEvents({
-    click(event) {
-      onPick(event.latlng.lat, event.latlng.lng);
-    },
+function pointFeature(longitude, latitude, properties = {}) {
+  return {
+    type: "Feature",
+    properties,
+    geometry: { type: "Point", coordinates: [longitude, latitude] },
+  };
+}
+
+function zonePolygon(center, radiusKm) {
+  const coordinates = [];
+  const latitudeScale = 111.32;
+  const longitudeScale = latitudeScale * Math.cos((center[0] * Math.PI) / 180);
+  for (let step = 0; step <= 96; step += 1) {
+    const angle = (step / 96) * Math.PI * 2;
+    coordinates.push([
+      center[1] + (Math.cos(angle) * radiusKm) / Math.max(longitudeScale, 0.01),
+      center[0] + (Math.sin(angle) * radiusKm) / latitudeScale,
+    ]);
+  }
+  return geoJsonFeatureCollection([{
+    type: "Feature",
+    properties: {},
+    geometry: { type: "Polygon", coordinates: [coordinates] },
+  }]);
+}
+
+function addMapLayers(map, data) {
+  map.addSource("watch-zone", { type: "geojson", data: zonePolygon(data.center, data.radiusKm) });
+  map.addLayer({ id: "watch-zone-fill", type: "fill", source: "watch-zone", paint: { "fill-color": "#54e2c1", "fill-opacity": 0.055 } });
+  map.addLayer({ id: "watch-zone-line", type: "line", source: "watch-zone", paint: { "line-color": "#54e2c1", "line-width": 1.5, "line-opacity": 0.75, "line-dasharray": [3, 3] } });
+  map.addSource("aircraft-heat", { type: "geojson", data: geoJsonFeatureCollection([]) });
+  map.addLayer({ id: "aircraft-heat", type: "heatmap", source: "aircraft-heat", maxzoom: 13, paint: {
+    "heatmap-weight": 1,
+    "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 5, 1.4, 12, 3.2],
+    "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 5, 24, 12, 38],
+    "heatmap-opacity": 0.78,
+    "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(43, 112, 255, 0)", 0.25, "#4d8fff", 0.48, "#38cdb8", 0.72, "#a9e66e", 1, "#ffbb68"],
+  } });
+  map.addSource("aircraft-trail", { type: "geojson", data: geoJsonFeatureCollection([]) });
+  map.addLayer({ id: "aircraft-trail-glow", type: "line", source: "aircraft-trail", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#54e2c1", "line-width": 9, "line-opacity": 0.2 } });
+  map.addLayer({ id: "aircraft-trail-line", type: "line", source: "aircraft-trail", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#68f0d0", "line-width": 3.5, "line-opacity": 0.95 } });
+  map.addSource("aircraft-trail-points", { type: "geojson", data: geoJsonFeatureCollection([]) });
+  map.addLayer({ id: "aircraft-trail-points", type: "circle", source: "aircraft-trail-points", paint: {
+    "circle-radius": ["case", ["==", ["get", "kind"], "end"], 6, 4],
+    "circle-color": "#54e2c1",
+    "circle-stroke-color": "#fff",
+    "circle-stroke-width": 2,
+  } });
+}
+
+function MapView({ center, recenter, dark, flights, selected, showHeatmap, showTrails, trailPositions, watchPin, radiusKm, onPick, onSelect }) {
+  const containerRef = useRef(null);
+  const mapRef = useRef(null);
+  const markersRef = useRef([]);
+  const watchMarkerRef = useRef(null);
+  const readyRef = useRef(false);
+  const latestRef = useRef({ center, dark, flights, selected, showHeatmap, showTrails, trailPositions, watchPin, radiusKm, onPick, onSelect });
+  const previousDarkRef = useRef(dark);
+  latestRef.current = { center, dark, flights, selected, showHeatmap, showTrails, trailPositions, watchPin, radiusKm, onPick, onSelect };
+
+  useEffect(() => {
+    const map = new MapLibreMap({
+      container: containerRef.current,
+      style: OPENFREEMAP_STYLE[dark ? "dark" : "light"],
+      center: [center[1], center[0]],
+      zoom: 8,
+      attributionControl: true,
+    });
+    mapRef.current = map;
+    map.addControl(new NavigationControl({ visualizePitch: true }), "top-right");
+    map.on("click", (event) => latestRef.current.onPick(event.lngLat.lat, event.lngLat.lng));
+    map.once("load", () => {
+      readyRef.current = true;
+      addMapLayers(map, latestRef.current);
+      renderMapData(map, latestRef.current, markersRef, watchMarkerRef);
+    });
+    return () => {
+      readyRef.current = false;
+      markersRef.current.forEach((marker) => marker.remove());
+      markersRef.current = [];
+      watchMarkerRef.current?.remove();
+      watchMarkerRef.current = null;
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || previousDarkRef.current === dark) return;
+    previousDarkRef.current = dark;
+    readyRef.current = false;
+    map.setStyle(OPENFREEMAP_STYLE[dark ? "dark" : "light"]);
+    map.once("style.load", () => {
+      readyRef.current = true;
+      addMapLayers(map, latestRef.current);
+      renderMapData(map, latestRef.current, markersRef, watchMarkerRef);
+    });
+  }, [dark]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    map.flyTo({ center: [center[1], center[0]], zoom: 8, duration: 800 });
+  }, [center[0], center[1], recenter]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map && readyRef.current) renderMapData(map, latestRef.current, markersRef, watchMarkerRef);
+  }, [flights, selected, showHeatmap, showTrails, trailPositions, watchPin, center[0], center[1], radiusKm]);
+
+  return <div ref={containerRef} className="flight-map" aria-label="Interactive aircraft map" />;
+}
+
+function renderMapData(map, data, markersRef, watchMarkerRef) {
+  if (!map.getSource("watch-zone")) return;
+  map.getSource("watch-zone").setData(zonePolygon(data.center, data.radiusKm));
+  map.setLayoutProperty("aircraft-heat", "visibility", data.showHeatmap ? "visible" : "none");
+  const heat = map.getSource("aircraft-heat");
+  heat?.setData(geoJsonFeatureCollection(data.flights.filter((f) => Number.isFinite(f.latitude) && Number.isFinite(f.longitude)).map((f) => pointFeature(f.longitude, f.latitude))));
+  const points = data.trailPositions ?? [];
+  const trailFeatures = points.length > 1 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: points.map((p) => [p.longitude, p.latitude]) } }] : [];
+  map.getSource("aircraft-trail")?.setData(geoJsonFeatureCollection(trailFeatures));
+  map.getSource("aircraft-trail-points")?.setData(geoJsonFeatureCollection(points.length > 1 ? [
+    pointFeature(points[0].longitude, points[0].latitude, { kind: "start" }),
+    pointFeature(points[points.length - 1].longitude, points[points.length - 1].latitude, { kind: "end" }),
+  ] : []));
+  map.setLayoutProperty("aircraft-trail-glow", "visibility", data.showTrails && points.length > 1 ? "visible" : "none");
+  map.setLayoutProperty("aircraft-trail-line", "visibility", data.showTrails && points.length > 1 ? "visible" : "none");
+  map.setLayoutProperty("aircraft-trail-points", "visibility", data.showTrails && points.length > 1 ? "visible" : "none");
+  markersRef.current.forEach((marker) => marker.remove());
+  markersRef.current = data.flights.filter((flight) => Number.isFinite(flight.latitude) && Number.isFinite(flight.longitude)).map((flight) => {
+    const color = altitudeColor(flight.barometricAltitude, flight.onGround);
+    const marker = new Marker({ element: createPlaneIcon(flight.heading, data.selected === flight.icao24, color), anchor: "center" })
+      .setLngLat([flight.longitude, flight.latitude])
+      .setPopup(new Popup({ offset: 16, closeButton: false }).setText(flight.callsign?.trim() || flight.icao24))
+      .addTo(map);
+    marker.getElement().addEventListener("click", () => data.onSelect(flight.icao24));
+    return marker;
   });
-  return null;
+  const pin = watchMarkerRef.current;
+  if (!pin) {
+    const element = document.createElement("span");
+    element.className = "watch-pin";
+    element.textContent = "●";
+    element.setAttribute("aria-hidden", "true");
+    watchMarkerRef.current = new Marker({ element, anchor: "center" })
+      .setLngLat([data.watchPin.longitude, data.watchPin.latitude])
+      .addTo(map);
+  }
+  watchMarkerRef.current.setLngLat([data.watchPin.longitude, data.watchPin.latitude]);
+  watchMarkerRef.current.setPopup(new Popup({ offset: 16 }).setText(data.watchPin.label));
 }
 
 function makePlaceLabel(properties = {}) {
@@ -144,68 +276,6 @@ function makePlaceLabel(properties = {}) {
     .filter(Boolean)
     .filter((part, index, parts) => parts.indexOf(part) === index)
     .join(", ");
-}
-
-function HeatmapLayer({ flights }) {
-  const map = useMap();
-  const layerRef = useRef(null);
-
-  // Create the layer once on mount, destroy once on unmount
-  useEffect(() => {
-    layerRef.current = new HeatLayer([], {
-      radius: 34,
-      blur: 26,
-      minOpacity: 0.28,
-      maxZoom: 12,
-      gradient: { 0.25: "#4d8fff", 0.48: "#38cdb8", 0.72: "#a9e66e", 1: "#ffbb68" },
-    }).addTo(map);
-    return () => {
-      if (layerRef.current) {
-        map.removeLayer(layerRef.current);
-        layerRef.current = null;
-      }
-    };
-  }, [map]); // only map — not flights
-
-  // Update data whenever flights change, without touching the layer lifecycle
-  useEffect(() => {
-    if (!layerRef.current) return;
-    const points = flights
-      .filter(
-        (f) => Number.isFinite(f.latitude) && Number.isFinite(f.longitude),
-      )
-      .map((f) => [f.latitude, f.longitude, 0.9]);
-    layerRef.current.setLatLngs(points);
-  }, [flights]);
-
-  return null;
-}
-
-function AircraftTrail({ positions }) {
-  if (!positions || positions.length < 2) return null;
-  const latlngs = positions.map((p) => [p.latitude, p.longitude]);
-  return (
-    <>
-      <Polyline
-        positions={latlngs}
-        pathOptions={{ color: "#54e2c1", weight: 9, opacity: 0.2, lineCap: "round", lineJoin: "round" }}
-      />
-      <Polyline
-        positions={latlngs}
-        pathOptions={{ color: "#68f0d0", weight: 3.5, opacity: 0.95, lineCap: "round", lineJoin: "round" }}
-      />
-      <CircleMarker
-        center={latlngs[0]}
-        radius={4}
-        pathOptions={{ color: "#d6fff5", weight: 2, fillColor: "#54e2c1", fillOpacity: 1 }}
-      />
-      <CircleMarker
-        center={latlngs[latlngs.length - 1]}
-        radius={6}
-        pathOptions={{ color: "#fff", weight: 2, fillColor: "#54e2c1", fillOpacity: 1 }}
-      />
-    </>
-  );
 }
 
 // ─── ProfilesPanel ────────────────────────────────────────────────────────────
@@ -485,6 +555,9 @@ function App() {
       .catch(() => {});
     return () => {
       active = false;
+      // React StrictMode replays effects in development. Let its second pass
+      // request location too; the first pass's callback is intentionally ignored.
+      locationRequested.current = false;
     };
   }, []);
 
@@ -510,17 +583,6 @@ function App() {
     ],
     [zone.latitude, zone.longitude],
   );
-  const watchPinIcon = useMemo(
-    () =>
-      L.divIcon({
-        className: "watch-pin-wrap",
-        html: '<span class="watch-pin" aria-hidden="true">●</span>',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-      }),
-    [],
-  );
-
   // WebSocket
   const connect = useCallback(() => {
     if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -603,8 +665,11 @@ function App() {
   }, []);
 
   useEffect(() => {
-    connect();
+    // React StrictMode replays effects in development. Defer the first
+    // connection so its immediate cleanup cancels before opening a socket.
+    const connectTimer = window.setTimeout(connect, 0);
     return () => {
+      window.clearTimeout(connectTimer);
       if (retryTimer.current) clearTimeout(retryTimer.current);
       const s = socketRef.current;
       socketRef.current = null;
@@ -966,8 +1031,6 @@ function App() {
   }, [selected, selectedCallsign, Boolean(selectedFlight)]);
 
   const connected = connection === "connected";
-  const tileUrl = darkMap ? CARTO_DARK_URL : CARTO_TILE_URL;
-
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -1267,72 +1330,26 @@ function App() {
                 </div>
               </div>
             )}
-            <MapContainer
+            <MapView
               center={center}
-              zoom={8}
-              scrollWheelZoom
-              className="flight-map"
-            >
-              <Recenter center={center} zoom={8} pulse={recenter} />
-              <MapLocationPicker
-                onPick={(latitude, longitude) =>
-                  applyWatchLocation(
-                    latitude,
-                    longitude,
-                    `Map pin ${latitude.toFixed(3)}, ${longitude.toFixed(3)}`,
-                  )
-                }
-              />
-              <TileLayer
-                key={tileUrl}
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-                url={tileUrl}
-              />
-              <Circle
-                center={center}
-                radius={(zone.radiusKm ?? DEFAULT_ZONE.radiusKm) * 1000}
-                pathOptions={{
-                  color: "#54e2c1",
-                  weight: 1,
-                  opacity: 0.65,
-                  fillColor: "#54e2c1",
-                  fillOpacity: 0.055,
-                  dashArray: "7 8",
-                }}
-              />
-              <Marker
-                position={[watchPin.latitude, watchPin.longitude]}
-                icon={watchPinIcon}
-              >
-                <Popup>{watchPin.label}</Popup>
-              </Marker>
-              {showHeatmap && <HeatmapLayer flights={filteredFlights} />}
-              {showTrails && selected && (
-                <AircraftTrail positions={trailPositions} />
-              )}
-              {filteredFlights.map((flight) => {
-                const color = altitudeColor(
-                  flight.barometricAltitude,
-                  flight.onGround,
-                );
-                return (
-                  <Marker
-                    key={flight.icao24}
-                    position={[flight.latitude, flight.longitude]}
-                    icon={createPlaneIcon(
-                      flight.heading,
-                      selected === flight.icao24,
-                      color,
-                    )}
-                    eventHandlers={{ click: () => setSelected(flight.icao24) }}
-                  >
-                    <Tooltip direction="top" offset={[0, -8]}>
-                      {flight.callsign?.trim() || flight.icao24}
-                    </Tooltip>
-                  </Marker>
-                );
-              })}
-            </MapContainer>
+              recenter={recenter}
+              dark={darkMap}
+              flights={filteredFlights}
+              selected={selected}
+              showHeatmap={showHeatmap}
+              showTrails={showTrails && Boolean(selected)}
+              trailPositions={trailPositions}
+              watchPin={watchPin}
+              radiusKm={zone.radiusKm ?? DEFAULT_ZONE.radiusKm}
+              onPick={(latitude, longitude) =>
+                applyWatchLocation(
+                  latitude,
+                  longitude,
+                  `Map pin ${latitude.toFixed(3)}, ${longitude.toFixed(3)}`,
+                )
+              }
+              onSelect={setSelected}
+            />
             {showHeatmap && (
               <div className="map-layer-note">
                 <strong>Traffic density</strong>
