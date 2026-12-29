@@ -31,7 +31,7 @@ Resources:
   AlbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: SkyLens ALB — allow HTTP from anywhere
+      GroupDescription: SkyLens ALB - allow HTTP from anywhere
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -42,7 +42,7 @@ Resources:
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: SkyLens ECS tasks — accept traffic from ALB only
+      GroupDescription: SkyLens ECS tasks - accept traffic from ALB only
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -66,7 +66,7 @@ Resources:
             Enabled: true
       VpcConfigs:
         - SubnetIds: !Ref SubnetIds
-          SecurityGroupIds: [!Ref TaskSecurityGroup]
+          SecurityGroups: [!Ref TaskSecurityGroup]
 
   # ── IAM roles ───────────────────────────────────────────────────────────────
 
