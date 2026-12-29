@@ -1,0 +1,259 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: SkyLens ECS Fargate + ALB + MSK Serverless deployment
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image URI
+    Default: 503561422592.dkr.ecr.us-east-1.amazonaws.com/skylens:latest
+  VpcId:
+    Type: String
+    Default: vpc-051e5342d5b7b5143
+  SubnetIds:
+    Type: CommaDelimitedList
+    Default: subnet-07f9e5305f77f0b4d,subnet-0a155148e3239b387,subnet-04aede096336a4ae5
+  OpenSkyUsername:
+    Type: String
+    Default: ""
+  OpenSkyPassword:
+    Type: String
+    Default: ""
+    NoEcho: true
+  IngestionIntervalMs:
+    Type: Number
+    Default: 120000
+    Description: How often (ms) to fetch from OpenSky. 120000 = 2 minutes.
+
+Resources:
+
+  # ── Security groups ─────────────────────────────────────────────────────────
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SkyLens ALB — allow HTTP from anywhere
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SkyLens ECS tasks — accept traffic from ALB only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 9098
+          ToPort: 9098
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  # ── MSK Serverless ──────────────────────────────────────────────────────────
+
+  MSKCluster:
+    Type: AWS::MSK::ServerlessCluster
+    Properties:
+      ClusterName: skylens-kafka
+      ClientAuthentication:
+        Sasl:
+          Iam:
+            Enabled: true
+      VpcConfigs:
+        - SubnetIds: !Ref SubnetIds
+          SecurityGroupIds: [!Ref TaskSecurityGroup]
+
+  # ── IAM roles ───────────────────────────────────────────────────────────────
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SkyLensAppPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:Query]
+                Resource:
+                  - arn:aws:dynamodb:us-east-1:503561422592:table/skylens-latest-flights
+                  - arn:aws:dynamodb:us-east-1:503561422592:table/skylens-hourly-analytics
+                  - arn:aws:dynamodb:us-east-1:503561422592:table/skylens-analytics-results
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: arn:aws:s3:::skylens-storage-flightarchivebucket-9ashh5oviqwl/flights/*
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: arn:aws:events:us-east-1:503561422592:event-bus/skylens-events
+              - Effect: Allow
+                Action:
+                  - kafka-cluster:Connect
+                  - kafka-cluster:AlterCluster
+                  - kafka-cluster:DescribeCluster
+                  - kafka-cluster:DescribeTopic
+                  - kafka-cluster:CreateTopic
+                  - kafka-cluster:WriteData
+                  - kafka-cluster:ReadData
+                  - kafka-cluster:AlterGroup
+                  - kafka-cluster:DescribeGroup
+                Resource:
+                  - !Sub arn:aws:kafka:us-east-1:503561422592:cluster/skylens-kafka/*
+                  - !Sub arn:aws:kafka:us-east-1:503561422592:topic/skylens-kafka/*/*
+                  - !Sub arn:aws:kafka:us-east-1:503561422592:group/skylens-kafka/*/*
+
+  # ── ECS ─────────────────────────────────────────────────────────────────────
+
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: skylens
+      CapacityProviders: [FARGATE]
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/skylens
+      RetentionInDays: 14
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: skylens
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: skylens
+          Image: !Ref ImageUri
+          PortMappings:
+            - ContainerPort: 8080
+          Environment:
+            - Name: AWS_REGION
+              Value: us-east-1
+            - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              Value: !Sub "${MSKCluster}.serverless.kafka.us-east-1.amazonaws.com:9098"
+            - Name: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL
+              Value: SASL_SSL
+            - Name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+              Value: AWS_MSK_IAM
+            - Name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+              Value: software.amazon.msk.auth.iam.IAMLoginModule required;
+            - Name: SPRING_KAFKA_PROPERTIES_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+              Value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+            - Name: SKYLENS_INGESTION_ENABLED
+              Value: "true"
+            - Name: SKYLENS_INGESTION_POLL_DELAY_MS
+              Value: !Sub "${IngestionIntervalMs}"
+            - Name: SKYLENS_STORAGE_ENABLED
+              Value: "true"
+            - Name: SKYLENS_FLIGHT_ARCHIVE_BUCKET
+              Value: skylens-storage-flightarchivebucket-9ashh5oviqwl
+            - Name: SKYLENS_ANALYTICS_ENABLED
+              Value: "true"
+            - Name: SKYLENS_EVENT_BUS
+              Value: skylens-events
+            - Name: SKYLENS_INSIGHTS_ENABLED
+              Value: "true"
+            - Name: OPENSKY_USERNAME
+              Value: !Ref OpenSkyUsername
+            - Name: OPENSKY_PASSWORD
+              Value: !Ref OpenSkyPassword
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/skylens
+              awslogs-region: us-east-1
+              awslogs-stream-prefix: ecs
+          HealthCheck:
+            Command: [CMD-SHELL, "wget -qO- http://localhost:8080/actuator/health || exit 1"]
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 60
+
+  # ── ALB ─────────────────────────────────────────────────────────────────────
+
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: skylens-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets: !Ref SubnetIds
+      SecurityGroups: [!Ref AlbSecurityGroup]
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: skylens-tg
+      Port: 8080
+      Protocol: HTTP
+      TargetType: ip
+      VpcId: !Ref VpcId
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  ECSService:
+    Type: AWS::ECS::Service
+    DependsOn: Listener
+    Properties:
+      ServiceName: skylens
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref TaskSecurityGroup]
+          AssignPublicIp: ENABLED
+      LoadBalancers:
+        - ContainerName: skylens
+          ContainerPort: 8080
+          TargetGroupArn: !Ref TargetGroup
+
+Outputs:
+  AppUrl:
+    Value: !Sub http://${ALB.DNSName}
+    Description: SkyLens public URL — open this in your browser
+  MSKBootstrap:
+    Value: !Sub "${MSKCluster}.serverless.kafka.us-east-1.amazonaws.com:9098"
+    Description: MSK Serverless bootstrap server
